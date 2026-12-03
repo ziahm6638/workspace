@@ -14,7 +14,7 @@ import { MonthView, monthGridStart } from "./month-view";
 function blocksOf(e: ApiEvent): CalendarEvent[] {
   const base = {
     id: e.id,
-    title: e.title,
+    title: e.cancelled ? `Cancelled: ${e.title}` : e.title,
     calendar: e.calendarId,
     location: e.location || undefined,
     note: e.description || undefined,

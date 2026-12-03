@@ -408,6 +408,8 @@ export function CalendarWeek({
   const header = () => {
     const a = parse(days[0]);
     const b = parse(days[days.length - 1]);
+    // A phone has room for three letters of the month beside the controls.
+    if (narrow) return { main: MONTHS[parse(focusDay).getUTCMonth()].slice(0, 3), sub: String(parse(focusDay).getUTCFullYear()) };
     if (mode === "month") return { main: MONTHS[parse(focusDay).getUTCMonth()], sub: String(parse(focusDay).getUTCFullYear()) };
     if (mode === "day" && !narrow) return { main: `${MONTHS[a.getUTCMonth()]} ${a.getUTCDate()}`, sub: DAY_NAMES[weekday(days[0])] };
     if (a.getUTCMonth() === b.getUTCMonth()) return { main: MONTHS[a.getUTCMonth()], sub: String(a.getUTCFullYear()) };
@@ -725,7 +727,7 @@ export function CalendarWeek({
               </h2>
             ) : (
             <Popover>
-              <PopoverTrigger className="-ms-1.5 flex h-9 min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-1.5 outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-accent">
+              <PopoverTrigger aria-label="Pick a date and calendars" className="-ms-1.5 flex h-9 min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-1.5 outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-accent">
                 <span className="truncate font-heading font-semibold text-lg tracking-tight">{head.main}</span>
                 <span className="hidden text-lg text-muted-foreground tabular-nums @lg:inline">{head.sub}</span>
                 {loading ? <Spinner className="size-4 text-muted-foreground" /> : <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground" />}

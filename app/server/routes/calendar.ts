@@ -314,7 +314,7 @@ function instant(value: unknown, name: string): Date {
 
 const eventProps = [
   "title", "start", "duration", "timeZone", "showWithoutTime", "utcStart", "utcEnd", "calendarIds", "description",
-  "locations", "participants", "organizerCalendarAddress", "baseEventId", "recurrenceRule", "isOrigin",
+  "locations", "participants", "organizerCalendarAddress", "baseEventId", "recurrenceRule", "isOrigin", "status",
 ];
 
 function repeatOf(rule: Json | null | undefined) {
@@ -325,6 +325,15 @@ function repeatOf(rule: Json | null | undefined) {
     until: typeof rule.until === "string" ? rule.until.slice(0, 10) : null,
     count: typeof rule.count === "number" ? rule.count : null,
   };
+}
+
+/** True for the user's copy of an event someone else organises. They answer it; only the organiser changes it. */
+function isInvitation(ev: Json, session: Session): boolean {
+  if (ev.isOrigin !== false) return false;
+  const me = Object.values((ev.participants ?? {}) as Record<string, Json>).find(
+    (p) => String(p.calendarAddress ?? "").replace(/^mailto:/i, "").toLowerCase() === session.address,
+  );
+  return me !== undefined && me.roles?.owner !== true;
 }
 
 function shape(account: string, ev: Json, rules: Map<string, Json | null>, session: Session, writable: Set<string>) {
@@ -341,8 +350,7 @@ function shape(account: string, ev: Json, rules: Map<string, Json | null>, sessi
   });
   const me = people.find((p) => p.me);
   const allDay = ev.showWithoutTime === true;
-  // An invitation from someone else: the user answers it, and only the organiser changes it.
-  const invited = ev.isOrigin === false && me !== undefined && !me.organizer;
+  const invited = isInvitation(ev, session);
   return {
     id: `${account}.${ev.id}`,
     seriesId: ev.baseEventId ? `${account}.${ev.baseEventId}` : null,
@@ -358,6 +366,8 @@ function shape(account: string, ev: Json, rules: Map<string, Json | null>, sessi
     repeat: repeatOf(ev.baseEventId ? rules.get(ev.baseEventId) : ev.recurrenceRule),
     people,
     invited,
+    /** The organiser called it off. Stalwart keeps the guest's copy and marks it. */
+    cancelled: ev.status === "cancelled",
     myStatus: me?.status ?? null,
     canEdit: writable.has(`${account}.${calendar}`) && !invited,
     canDelete: writable.has(`${account}.${calendar}`),
@@ -508,9 +518,10 @@ routes.patch("/events/:id", async (c) => {
   const target = split(c.req.param("id"), session);
   const data = await body(c);
   const [got] = await jmap(c, [
-    ["CalendarEvent/get", { accountId: target.account, ids: [target.id], properties: ["start", "duration", "timeZone", "showWithoutTime", "participants", "baseEventId", "recurrenceRule", "utcStart"] }, "g"],
+    ["CalendarEvent/get", { accountId: target.account, ids: [target.id], properties: ["start", "duration", "timeZone", "showWithoutTime", "participants", "baseEventId", "recurrenceRule", "isOrigin"] }, "g"],
   ]);
   const current = (got.list?.[0] ?? fail(404, "This event no longer exists.")) as Json;
+  if (isInvitation(current, session)) fail(403, "Only the organiser can change this event. You can answer it or remove it.");
   const patch: Json = {};
   if (data.title !== undefined) patch.title = text(data.title, "The title", 200) || "Untitled";
   if (data.location !== undefined) {
@@ -561,6 +572,9 @@ routes.patch("/events/:id", async (c) => {
     patch.calendarIds = { [to.id]: true };
   }
   if (!Object.keys(patch).length) fail(400, "Nothing to change.");
+  // Changes made to single occurrences are filed under the time each one had. A series
+  // that moves or repeats differently would leave them behind as strays, so they go.
+  if (current.recurrenceRule && (patch.start !== undefined || patch.recurrenceRule !== undefined)) patch.recurrenceOverrides = null;
   const [done] = await jmap(c, [["CalendarEvent/set", { accountId: target.account, update: { [target.id]: patch }, sendSchedulingMessages: true }, "c"]]);
   check(done, target.id, "this event");
   return c.json({ ok: true });

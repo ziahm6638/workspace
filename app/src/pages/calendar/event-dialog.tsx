@@ -200,7 +200,7 @@ export function EventDialog({
     <Dialog onOpenChange={(open) => !open && onClose()} open>
       <DialogPopup>
         <DialogHeader>
-          <DialogTitle>{readOnly ? event.title || "Untitled" : event ? "Edit event" : "New event"}</DialogTitle>
+          <DialogTitle className="pe-8">{readOnly ? event.title || "Untitled" : event ? "Edit event" : "New event"}</DialogTitle>
         </DialogHeader>
         {readOnly ? (
           <>
@@ -230,7 +230,11 @@ export function EventDialog({
                 </Row>
               )}
               <Row icon={<CalendarDaysIcon />}>{calendarName}</Row>
-              {!event.invited && <p className="text-muted-foreground text-xs">You can read this calendar but not change it.</p>}
+              {event.cancelled ? (
+                <p className="text-muted-foreground text-xs">The organiser cancelled this event. Remove it to clear it from your calendar.</p>
+              ) : (
+                !event.invited && <p className="text-muted-foreground text-xs">You can read this calendar but not change it.</p>
+              )}
               {error && (
                 <p className="text-destructive-foreground text-sm" role="alert">
                   {error}
@@ -243,7 +247,7 @@ export function EventDialog({
                   Remove
                 </Button>
               )}
-              {event.invited ? (
+              {event.invited && !event.cancelled ? (
                 (["accepted", "tentative", "declined"] as const).map((status) => (
                   <Button disabled={busy} key={status} onClick={() => answer(status)} variant={event.myStatus === status ? "default" : "outline"}>
                     {{ accepted: "Accept", tentative: "Maybe", declined: "Decline" }[status]}
@@ -273,6 +277,9 @@ export function EventDialog({
                     </button>
                   ))}
                 </div>
+              )}
+              {repeats && scope === "all" && (
+                <p className="-mt-2 text-muted-foreground text-xs">A new time or repeat for all events undoes changes made to single ones.</p>
               )}
               <Field htmlFor="ev-title" label="Title">
                 <Input autoFocus id="ev-title" maxLength={200} onChange={(e) => set({ title: e.target.value })} placeholder="Add a title" value={form.title} />

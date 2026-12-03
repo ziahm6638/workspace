@@ -1,6 +1,6 @@
 // What the calendar page asks the app server for, and the shapes it gets back.
 
-import type { CalendarTone } from "@/components/calendar-week";
+import { type CalendarTone, fmtTime } from "@/components/calendar-week";
 
 export interface ApiCalendar {
   id: string;
@@ -39,6 +39,8 @@ export interface ApiEvent {
   repeat: Repeat | null;
   people: { name: string; email: string; status: string; organizer: boolean; me: boolean }[];
   invited: boolean;
+  /** The organiser called it off. */
+  cancelled: boolean;
   myStatus: string | null;
   canEdit: boolean;
   canDelete: boolean;
@@ -93,9 +95,8 @@ export const addDays = (day: string, n: number) => dayOf(at(day, n * 1440 + 720)
 export const clock = (minutes: number) => `${pad(Math.floor(minutes / 60) % 24)}:${pad(minutes % 60)}`;
 export const minutesIn = (d: Date) => d.getHours() * 60 + d.getMinutes();
 
-export function timeLabel(d: Date) {
-  return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-}
+/** A time of day, written the way the week grid writes it. */
+export const timeLabel = (d: Date) => fmtTime(minutesIn(d));
 export function dayLabel(day: string, long = false) {
   return at(day).toLocaleDateString([], long ? { weekday: "long", month: "long", day: "numeric" } : { weekday: "short", month: "short", day: "numeric" });
 }
