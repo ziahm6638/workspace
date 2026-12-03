@@ -19,6 +19,7 @@ import {
   SmilePlusIcon,
   Trash2Icon,
   UsersIcon,
+  VideoIcon,
   XIcon,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -469,12 +470,15 @@ export function Conversation({
   maxUpload,
   onBack,
   onDetails,
+  focusEvent,
 }: {
   room: RoomRow;
   chat: Chat;
   maxUpload: number;
   onBack: () => void;
   onDetails: () => void;
+  /** A message to scroll to, from a link. Older pages are read until it turns up, within reason. */
+  focusEvent?: string;
 }) {
   const me = chat.me?.id ?? "";
   const timeline = chat.timelines[room.id];
@@ -558,6 +562,42 @@ export function Conversation({
     setTimeout(() => setFlash((now) => (now === id ? null : now)), 1600);
   };
 
+  const [wanted, setWanted] = useState(focusEvent);
+  useEffect(() => setWanted(focusEvent), [focusEvent]);
+  const pagesTried = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: looks again after each page of older messages.
+  useEffect(() => {
+    if (!wanted || !loaded || timeline?.loading) return;
+    if (byId.has(wanted)) {
+      setWanted(undefined);
+      stick.current = false;
+      requestAnimationFrame(() => jump(wanted));
+    } else if (timeline?.prev && pagesTried.current < 8) {
+      pagesTried.current++;
+      load(room.id, true);
+    } else {
+      setWanted(undefined);
+      setProblem("That message is too far back to show here, or was deleted.");
+    }
+  }, [wanted, loaded, byId, timeline?.prev, timeline?.loading]);
+
+  // Makes a meeting room named after this conversation and posts its link here.
+  const [calling, setCalling] = useState(false);
+  const startMeeting = async () => {
+    setCalling(true);
+    setProblem(null);
+    try {
+      const res = await fetch("/api/meet", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: room.name.slice(0, 120) }) });
+      const made = (await res.json().catch(() => null)) as { code?: string; error?: string } | null;
+      if (!res.ok || !made?.code) throw new ApiError(made?.error ?? "The meeting could not be made.", res.status);
+      const sent = await api.send(room.id, `I started a meeting. Join here: ${location.origin}/join/${made.code}`);
+      chat.local(room.id, sent.item);
+    } catch (error) {
+      setProblem(say(error));
+    }
+    setCalling(false);
+  };
+
   // "Seen by" under the last message, when it is this person's own.
   const seenBy = useMemo(() => {
     const last = [...rows].reverse().find((row): row is MessageRow => row.type === "message");
@@ -590,6 +630,10 @@ export function Conversation({
           <h2 className="truncate font-semibold">{room.name}</h2>
           <span className="hidden min-w-0 truncate text-muted-foreground text-xs @lg/chat:block">{room.with ? `@${room.with.handle}` : room.topic}</span>
         </div>
+        <Button aria-label="Start a meeting and post its link here" loading={calling} onClick={startMeeting} size="sm" title="Start a meeting and post its link here" variant="outline">
+          <VideoIcon />
+          <span className="hidden @xl/chat:inline">Meet</span>
+        </Button>
         <Button aria-label={room.kind === "dm" ? "Conversation details" : `${room.members} members, channel details`} onClick={onDetails} size="sm" variant="outline">
           <UsersIcon />
           <span className="tabular-nums">{room.members}</span>

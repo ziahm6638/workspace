@@ -11,6 +11,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { navigate, setBadge, useDeepLink } from "@/lib/nav";
 import { cn } from "@/lib/utils";
 import type { PageProps } from "@/pages/page";
 import { type Account, type Action, ApiError, api, type Mailbox, type Message, type Placements, type Thread, type ThreadPage, type ThreadSummary } from "./api";
@@ -33,6 +34,8 @@ interface Toast {
   key: number;
   text: string;
   undo?: Placements;
+  /** Somewhere in the app to go and look at what was just made. */
+  link?: { label: string; url: string };
   bad?: boolean;
 }
 
@@ -76,7 +79,9 @@ export default function Mail(_props: PageProps) {
   const key = `${q ? `q:${q}` : `box:${boxId}`}|${unreadOnly}`;
   const current = (!q && account?.mailboxes.find((box) => box.id === boxId)) || null;
   const items = list?.key === key ? list.items : null;
-  const selected = items?.find((t) => t.id === cursor) ?? null;
+  // A conversation opened from a link may sit further down than the list has loaded.
+  const [linked, setLinked] = useState<ThreadSummary | null>(null);
+  const selected = items?.find((t) => t.id === cursor) ?? (linked && linked.id === cursor ? linked : null);
   const index = selected && items ? items.indexOf(selected) : -1;
 
   const say = (text: string, extra: Partial<Toast> = {}) => setToast({ key: Date.now(), text, ...extra });
@@ -96,7 +101,7 @@ export default function Mail(_props: PageProps) {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(null), toast.undo ? 8000 : 5000);
+    const timer = setTimeout(() => setToast(null), toast.undo || toast.link ? 8000 : 5000);
     return () => clearTimeout(timer);
   }, [toast]);
 
@@ -206,6 +211,17 @@ export default function Mail(_props: PageProps) {
     };
   }, [refresh]);
 
+  const pendingLink = useRef<ThreadSummary | null>(null);
+  const openLinked = useCallback(
+    (summary: ThreadSummary) => {
+      setLinked(summary);
+      setCursor(summary.id);
+      setReaderOpen(true);
+      loadThread(summary.id);
+    },
+    [loadThread],
+  );
+
   useEffect(() => {
     setChecked(new Set());
     setCursor(null);
@@ -214,7 +230,66 @@ export default function Mail(_props: PageProps) {
     threadSeq.current++;
     listEl.current?.scrollTo({ top: 0 });
     loadList("fresh");
-  }, [loadList]);
+    // A link to a conversation in another mailbox changed the mailbox first, which led here.
+    const waiting = pendingLink.current;
+    pendingLink.current = null;
+    if (waiting) openLinked(waiting);
+  }, [loadList, openLinked]);
+
+  // ---- Links from elsewhere in the app --------------------------------------
+
+  // /mail?thread=<id> opens one conversation. /mail?compose=1 starts a message, with to, subject and body if given.
+  const [wanted, setWanted] = useState<{ thread?: string; compose?: Draft } | null>(null);
+  useDeepLink("mail", ["thread", "compose", "to", "subject", "body"], (query) => {
+    const thread = query.get("thread");
+    if (thread) setWanted({ thread });
+    else if (query.has("compose")) setWanted({ compose: { ...newDraft(), to: query.get("to") ?? "", subject: query.get("subject") ?? "", text: query.get("body") ?? "", focus: query.get("to") ? "body" : "to" } });
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per link, when the mailboxes are known.
+  useEffect(() => {
+    if (!wanted || !account) return;
+    setWanted(null);
+    if (wanted.compose) return setDraft({ key: Date.now(), value: wanted.compose });
+    const id = wanted.thread;
+    if (!id) return;
+    (async () => {
+      try {
+        const got = await api<Thread>(`/threads/${id}`);
+        const last = [...got.messages].reverse().find((m) => !m.draft) ?? got.messages[got.messages.length - 1]!;
+        const inbox = account.mailboxes.find((box) => box.role === "inbox")?.id;
+        const home = inbox && last.mailboxIds.includes(inbox) ? inbox : (last.mailboxIds.find((box) => account.mailboxes.some((known) => known.id === box)) ?? inbox ?? null);
+        const summary: ThreadSummary = {
+          id,
+          emailId: last.id,
+          subject: got.subject,
+          who: [last.from[0]?.name || last.from[0]?.email || ""].filter(Boolean),
+          outgoing: false,
+          snippet: last.preview,
+          date: last.date,
+          unread: false,
+          flagged: got.messages.some((m) => m.flagged),
+          attachment: got.messages.some((m) => m.attachments.length > 0),
+          draft: false,
+          count: got.messages.length,
+          mailboxIds: last.mailboxIds,
+        };
+        if (!q && !unreadOnly && home === boxId) return openLinked(summary);
+        pendingLink.current = summary;
+        setSearch("");
+        setQ("");
+        setUnreadOnly(false);
+        setBoxId(home);
+      } catch (e) {
+        say(e instanceof ApiError && e.status === 404 ? "That conversation is not here any more." : message(e), { bad: true });
+      }
+    })();
+  }, [wanted, account]);
+
+  // The shell shows the inbox's unread count beside Mail.
+  const inboxCount = account?.mailboxes.find((box) => box.role === "inbox")?.count;
+  useEffect(() => {
+    if (inboxCount !== undefined) setBadge("mail", inboxCount);
+  }, [inboxCount]);
 
   // ---- Doing things --------------------------------------------------------
 
@@ -688,6 +763,7 @@ export default function Mail(_props: PageProps) {
                   focusRow(selected.id);
                 }}
                 onEdit={(m) => openDraft(m.id)}
+                onNote={say}
                 onReply={(m, how) => compose(how === "forward" ? forwardDraft(m) : replyDraft(m, account.address, how === "all"))}
                 onRetry={() => loadThread(selected.id)}
                 onStep={step}
@@ -732,6 +808,10 @@ export default function Mail(_props: PageProps) {
                 {toast.undo ? (
                   <Button className="rounded-full" onClick={() => toast.undo && undo(toast.undo)} size="xs" variant="secondary">
                     Undo
+                  </Button>
+                ) : toast.link ? (
+                  <Button className="rounded-full" onClick={() => toast.link && navigate(toast.link.url)} size="xs" variant="secondary">
+                    {toast.link.label}
                   </Button>
                 ) : (
                   <span className="w-1" />

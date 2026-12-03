@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
+import { setBadge, useDeepLink } from "@/lib/nav";
 import { cn } from "@/lib/utils";
 import { api, ApiError, type InviteRow } from "./api";
 import { Conversation } from "./conversation";
@@ -46,6 +47,24 @@ export default function Chat() {
       else sessionStorage.removeItem(REMEMBERED);
     } catch {}
   };
+
+  // /chat?room=<id> opens one conversation, and with &event=<id> scrolls to one message in it.
+  const [focus, setFocus] = useState<{ room: string; event: string } | null>(null);
+  useDeepLink("chat", ["room", "event"], (query) => {
+    const id = query.get("room");
+    if (!id) return;
+    pending.add(id);
+    select(id);
+    const event = query.get("event");
+    setFocus(event ? { room: id, event } : null);
+  });
+
+  // The shell shows what is unread beside Chat: messages, plus invitations not yet answered.
+  const unread = chat.roomList.reduce((sum, row) => sum + row.unread, 0) + chat.invites.length;
+  const connected = chat.me !== null;
+  useEffect(() => {
+    if (connected) setBadge("chat", unread);
+  }, [connected, unread]);
 
   // With room for two panes, open the most recent conversation instead of leaving the second one empty.
   const live = chat.me !== null;
@@ -132,7 +151,7 @@ export default function Chat() {
         />
         <div className={cn("min-w-0 flex-1", active ? "flex" : "hidden @2xl/chat:flex")}>
           {room ? (
-            <Conversation chat={chat} key={room.id} maxUpload={maxUpload} onBack={() => select(null)} onDetails={() => setDetails(true)} room={room} />
+            <Conversation chat={chat} focusEvent={focus?.room === room.id ? focus.event : undefined} key={room.id} maxUpload={maxUpload} onBack={() => select(null)} onDetails={() => setDetails(true)} room={room} />
           ) : active && (pending.has(active) || !live) ? (
             <div className="flex flex-1 items-center justify-center text-muted-foreground">
               <Spinner />

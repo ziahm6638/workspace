@@ -77,6 +77,7 @@ export const api = {
   trash: (id: string) => json<{ ok: true }>("POST", `${at(id)}/trash`),
   restore: (id: string) => json<{ ok: true }>("POST", `${at(id)}/restore`),
   remove: (id: string) => json<{ ok: true }>("DELETE", at(id)),
+  emptyTrash: () => json<{ deleted: number }>("DELETE", "/trash"),
   people: (q: string, signal?: AbortSignal) => call<{ people: { handle: string; name: string }[] }>(`/people?q=${encodeURIComponent(q)}`, { signal }),
   share: (id: string, handle: string, role: "edit" | "view") => json<{ shares: Share[] }>("PUT", `${at(id)}/shares${at(handle)}`, { role }),
   unshare: (id: string, handle: string) => json<{ shares: Share[] }>("DELETE", `${at(id)}/shares${at(handle)}`),

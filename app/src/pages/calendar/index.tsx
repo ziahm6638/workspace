@@ -4,6 +4,7 @@ import { type CalendarEvent, type CalendarView, CalendarWeek } from "@/component
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPopup, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
+import { useDeepLink } from "@/lib/nav";
 import { type ApiCalendar, type ApiEvent, addDays, api, at, dayOf, minutesIn, timeZone } from "./api";
 import { CalendarsDialog } from "./calendars-dialog";
 import { ContactsSheet } from "./contacts";
@@ -55,8 +56,21 @@ export default function Calendar() {
   const [editor, setEditor] = useState<{ event: ApiEvent | null; draft: Draft | null } | null>(null);
   const [removing, setRemoving] = useState<ApiEvent | null>(null);
   const [managing, setManaging] = useState(false);
-  const [contacts, setContacts] = useState(false);
+  const [contacts, setContacts] = useState<{ open?: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  /** What a link from elsewhere asked for, until the data it needs is here. */
+  const [wanted, setWanted] = useState<{ event?: string; fresh?: boolean } | null>(null);
+  const [eventsFrom, setEventsFrom] = useState("");
+
+  // /calendar?event=<id>&date=<day> opens one event, ?new=1 starts one, ?contact=<id> and ?contacts=1 open the address book.
+  useDeepLink("calendar", ["event", "date", "new", "contact", "contacts"], (query) => {
+    const date = query.get("date");
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) setFocusDay(date);
+    const event = query.get("event");
+    if (event) setWanted({ event });
+    else if (query.has("new")) setWanted({ fresh: true });
+    else if (query.has("contact") || query.has("contacts")) setContacts({ open: query.get("contact") ?? undefined });
+  });
 
   // Six weeks around the month in view: enough for the week grid, the month grid and the dots in the small month.
   const from = monthGridStart(focusDay);
@@ -84,6 +98,7 @@ export default function Calendar() {
         const data = await api<{ events: ApiEvent[] }>(`/events?from=${from}&to=${to}&tz=${encodeURIComponent(timeZone)}`);
         if (turn !== asked.current) return;
         setEvents(data.events);
+        setEventsFrom(from);
         setError(null);
       } catch (err) {
         if (turn === asked.current) setError((err as Error).message);
@@ -115,6 +130,24 @@ export default function Calendar() {
       window.removeEventListener("focus", again);
     };
   }, [loadEvents, loadCalendars]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: waits for the calendars, and for the events of the weeks in view.
+  useEffect(() => {
+    if (!wanted || !calendars) return;
+    if (wanted.fresh) {
+      setWanted(null);
+      const target = calendars.find((c) => c.isDefault && c.canWrite) ?? calendars.find((c) => c.canWrite);
+      if (!target) return flash("You have no calendar you can add events to.");
+      const start = Math.min(22 * 60, (Math.floor(minutesIn(new Date()) / 60) + 1) * 60);
+      setEditor({ event: null, draft: { calendarId: target.id, title: "", date: dayOf(new Date()), start, end: start + 60 } });
+      return;
+    }
+    if (loading || eventsFrom !== from) return;
+    setWanted(null);
+    const found = events.find((e) => e.id === wanted.event || e.seriesId === wanted.event);
+    if (found) setEditor({ event: found, draft: null });
+    else flash("That event is not on the calendar any more, or not in these weeks.");
+  }, [wanted, calendars, loading, eventsFrom, from, events]);
 
   const blocks = useMemo(() => events.flatMap(blocksOf), [events]);
   const sources = useMemo(() => (calendars ?? []).map((c) => ({ id: c.id, name: c.name, tone: c.tone, visible: c.visible, writable: c.canWrite })), [calendars]);
@@ -263,7 +296,7 @@ export default function Calendar() {
               <Settings2Icon />
               Manage calendars
             </Button>
-            <Button className="justify-start" onClick={() => setContacts(true)} size="sm" variant="ghost">
+            <Button className="justify-start" onClick={() => setContacts({})} size="sm" variant="ghost">
               <ContactIcon />
               Contacts
             </Button>
@@ -331,7 +364,7 @@ export default function Calendar() {
           onClose={() => setManaging(false)}
         />
       )}
-      {contacts && <ContactsSheet onClose={() => setContacts(false)} />}
+      {contacts && <ContactsSheet onClose={() => setContacts(null)} openId={contacts.open} />}
     </div>
   );
 }

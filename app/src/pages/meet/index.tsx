@@ -1,5 +1,5 @@
-import { CheckIcon, LinkIcon, PlusIcon, Trash2Icon, VideoIcon } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useId, useState } from "react";
+import { CheckIcon, LinkIcon, PencilIcon, PlusIcon, Trash2Icon, VideoIcon } from "lucide-react";
+import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "@/components/ui/dialog";
@@ -8,6 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
+import { useDeepLink } from "@/lib/nav";
+import { cn } from "@/lib/utils";
 import { type ApiMeeting, api, copyText, joinLink, joinPath } from "./api";
 
 const day = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
@@ -17,6 +19,12 @@ export default function Meet() {
   const [configured, setConfigured] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  // /meet?meeting=<id> points at one meeting in the list. /meet?new=1 starts a new one.
+  const [marked, setMarked] = useState<string | null>(null);
+  useDeepLink("meet", ["meeting", "new"], (query) => {
+    if (query.has("new")) setCreating(true);
+    setMarked(query.get("meeting"));
+  });
 
   const load = useCallback(async () => {
     try {
@@ -114,7 +122,9 @@ export default function Meet() {
             {meetings.map((m) => (
               <MeetingRow
                 key={m.id}
+                marked={marked === m.id}
                 meeting={m}
+                onRename={(title) => run(() => api(`/${m.id}`, "PATCH", { title }))}
                 onDelete={() => run(() => api(`/${m.id}`, "DELETE"))}
                 onLobby={(lobby) => run(() => api(`/${m.id}`, "PATCH", { lobby }))}
               />
@@ -128,11 +138,40 @@ export default function Meet() {
   );
 }
 
-function MeetingRow({ meeting, onDelete, onLobby }: { meeting: ApiMeeting; onDelete: () => Promise<void>; onLobby: (lobby: boolean) => Promise<void> }) {
+function MeetingRow({
+  meeting,
+  marked,
+  onDelete,
+  onLobby,
+  onRename,
+}: {
+  meeting: ApiMeeting;
+  /** A link from elsewhere pointed at this one. */
+  marked: boolean;
+  onDelete: () => Promise<void>;
+  onLobby: (lobby: boolean) => Promise<void>;
+  onRename: (title: string) => Promise<void>;
+}) {
   const [copied, setCopied] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [renaming, setRenaming] = useState<string | null>(null);
   const switchId = useId();
+  const row = useRef<HTMLLIElement>(null);
+
+  useEffect(() => {
+    if (marked) row.current?.scrollIntoView({ block: "center" });
+  }, [marked]);
+
+  const rename = async (event: FormEvent) => {
+    event.preventDefault();
+    const title = renaming?.trim() ?? "";
+    if (!title || title === meeting.title) return setRenaming(null);
+    setBusy(true);
+    await onRename(title);
+    setBusy(false);
+    setRenaming(null);
+  };
 
   useEffect(() => {
     if (!copied) return;
@@ -141,15 +180,37 @@ function MeetingRow({ meeting, onDelete, onLobby }: { meeting: ApiMeeting; onDel
   }, [copied]);
 
   return (
-    <li className="flex flex-col gap-2.5 px-4 py-3.5">
+    <li className={cn("flex flex-col gap-2.5 px-4 py-3.5", marked && "bg-accent/50")} ref={row}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="min-w-40 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="truncate font-medium">{meeting.title}</span>
-            {meeting.people > 0 && <Badge variant="success">{meeting.people} in it now</Badge>}
+        {renaming !== null ? (
+          <form className="flex min-w-40 flex-1 items-center gap-2" onSubmit={rename}>
+            <Input
+              aria-label="Meeting title"
+              autoFocus
+              maxLength={120}
+              onChange={(e) => setRenaming(e.target.value)}
+              onKeyDown={(e) => e.key === "Escape" && setRenaming(null)}
+              value={renaming}
+            />
+            <Button disabled={!renaming.trim()} loading={busy} size="sm" type="submit">
+              Save
+            </Button>
+            <Button onClick={() => setRenaming(null)} size="sm" type="button" variant="ghost">
+              Cancel
+            </Button>
+          </form>
+        ) : (
+          <div className="min-w-40 flex-1">
+            <div className="flex items-center gap-1">
+              <span className="truncate font-medium">{meeting.title}</span>
+              <Button aria-label={`Rename ${meeting.title}`} className="text-muted-foreground" onClick={() => setRenaming(meeting.title)} size="icon-xs" variant="ghost">
+                <PencilIcon />
+              </Button>
+              {meeting.people > 0 && <Badge variant="success">{meeting.people} in it now</Badge>}
+            </div>
+            <div className="truncate text-muted-foreground text-xs">Made {day.format(meeting.createdAt)}</div>
           </div>
-          <div className="truncate text-muted-foreground text-xs">Made {day.format(meeting.createdAt)}</div>
-        </div>
+        )}
         <div className="flex items-center gap-1.5">
           <Button onClick={async () => setCopied(await copyText(joinLink(meeting.code)))} size="sm" variant="outline">
             {copied ? <CheckIcon /> : <LinkIcon />}
