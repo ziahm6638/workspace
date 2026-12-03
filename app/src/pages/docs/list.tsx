@@ -45,7 +45,7 @@ function RenameDialog(props: { doc: DocInfo; onDone: () => void; onClose: () => 
   return (
     <Dialog onOpenChange={(open) => !open && props.onClose()} open>
       <DialogPopup className="sm:max-w-sm">
-        <form onSubmit={submit}>
+        <form className="contents" onSubmit={submit}>
           <DialogHeader>
             <DialogTitle>Rename</DialogTitle>
           </DialogHeader>

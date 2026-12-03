@@ -13,7 +13,8 @@
 // server lacks. That one exchange also merges edits made while disconnected.
 
 import type { ServerWebSocket } from "bun";
-import { LoroDoc, type OpId, VersionVector } from "loro-crdt";
+// The build with its WebAssembly written into the JavaScript, so the bundled server needs no file beside it.
+import { LoroDoc, type OpId, VersionVector } from "loro-crdt/base64";
 import { auth } from "../auth.ts";
 import { db, docRow, newId, type Person, type Role, roleOf } from "./store.ts";
 
@@ -208,14 +209,24 @@ export const restore = (docId: string, versionId: string, by: Person) =>
   using(docId, (room) => {
     const frontiers = frontiersOf(docId, versionId);
     if (!frontiers) return false;
-    checkpoint(room, null, by.id, true);
-    const before = room.doc.version();
-    room.doc.revertTo(frontiers);
-    room.doc.commit({ origin: "restore" });
-    const update = room.doc.export({ mode: "update", from: before });
+    // Worked out on a copy, so a failure half way leaves the live document as it was.
+    const copy = room.doc.fork();
+    let update: Uint8Array;
+    try {
+      // Writing formatted text needs a rule for how each kind of formatting grows. The server
+      // does not know the kinds, and the rule only matters for typing, so one rule covers all.
+      copy.configDefaultTextStyle({ expand: "none" });
+      copy.revertTo(frontiers);
+      copy.commit({ origin: "restore" });
+      update = copy.export({ mode: "update", from: room.doc.version() });
+    } finally {
+      copy.free();
+    }
+    checkpoint(room, "Before a restore", by.id, true);
+    room.doc.import(update);
     store(room, update);
     const frame = binary(0, update);
-    for (const conn of room.conns) conn.ws.send(frame);
+    for (const conn of room.conns) if (conn.peer) conn.ws.send(frame);
     return true;
   });
 
@@ -353,7 +364,7 @@ function write(room: Room, conn: Conn, frame: Uint8Array) {
   if (waiting) return send(conn, { t: "resync", version: room.doc.version().encode().toBase64() });
   store(room, update);
   const out = binary(0, update);
-  for (const other of room.conns) if (other !== conn) other.ws.send(out);
+  for (const other of room.conns) if (other !== conn && other.peer) other.ws.send(out);
   send(conn, { t: "ack", seq });
 }
 

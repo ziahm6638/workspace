@@ -1,6 +1,6 @@
 // What the editor can hold, and how it is tied to the live document.
 
-import { Extension, type Extensions } from "@tiptap/core";
+import { Extension, type Extensions, InputRule, mergeAttributes } from "@tiptap/core";
 import { Image } from "@tiptap/extension-image";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { TableKit } from "@tiptap/extension-table";
@@ -8,6 +8,40 @@ import { Placeholder } from "@tiptap/extensions";
 import StarterKit from "@tiptap/starter-kit";
 import { LoroEphemeralCursorPlugin, LoroSyncPlugin, LoroUndoPlugin, redo, undo } from "loro-prosemirror";
 import type { LiveDoc } from "./live";
+
+/** Typing "- [ ] " turns a bullet into a check list, the way Markdown writes one. */
+const CheckShortcut = Extension.create({
+  name: "checkShortcut",
+  priority: 200, // ahead of the check list's own rule, which does not look inside a bullet
+  addInputRules() {
+    return [
+      new InputRule({
+        find: /^\[([ x])?\]\s$/,
+        handler: ({ state, range, match, chain }) => {
+          const { $from } = state.selection;
+          if ($from.depth < 2 || $from.node(-1).type.name !== "listItem" || $from.node(-2).type.name !== "bulletList") return null;
+          chain()
+            .deleteRange(range)
+            .toggleTaskList()
+            .updateAttributes("taskItem", { checked: match[1] === "x" })
+            .run();
+        },
+      }),
+    ];
+  },
+});
+
+/**
+ * A picture stored by this app. An address that points anywhere else is not loaded,
+ * so nobody can make a document call out to another server when it is opened.
+ */
+const Picture = Image.extend({
+  renderHTML({ HTMLAttributes }) {
+    const src = String(HTMLAttributes.src ?? "");
+    const own = /^\/api\/docs\/images\/[\w-]+$/.test(src);
+    return ["img", mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, { src: own ? src : null, loading: "lazy" })];
+  },
+}).configure({ allowBase64: false });
 
 /** The kinds of content a document has. The same list is used to edit one and to show an old one. */
 export function content(options: { editing: boolean }): Extensions {
@@ -22,11 +56,12 @@ export function content(options: { editing: boolean }): Extensions {
     TaskList,
     TaskItem.configure({ nested: true }),
     TableKit.configure({ table: { resizable: false } }),
-    Image.configure({ allowBase64: false }),
+    Picture,
+    ...(options.editing ? [CheckShortcut] : []),
   ];
 }
 
-/** Ties the editor to the live document: content, undo, and other people's cursors. */
+/** Ties the editor to the live document, so edits and undo go through it and other people's cursors are drawn. */
 export function live(session: LiveDoc, me: { name: string }) {
   const colourOf = (peer: string) => session.person(peer)?.colour ?? "#6b7280";
   return Extension.create({

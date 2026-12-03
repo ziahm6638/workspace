@@ -123,6 +123,8 @@ function LinkTool({ editor, on }: { editor: Editor; on: boolean }) {
   const [open, setOpen] = useState(false);
   const [href, setHref] = useState("");
   const [bad, setBad] = useState(false);
+  // When the box closes, the caret goes back into the document.
+  const page = useMemo(() => ({ current: editor.view.dom as HTMLElement }), [editor]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const link = normalLink(href);
@@ -130,7 +132,8 @@ function LinkTool({ editor, on }: { editor: Editor; on: boolean }) {
     const chain = editor.chain().focus().extendMarkRange("link");
     // With nothing selected there is nothing to turn into a link, so the address itself is written.
     if (editor.state.selection.empty && !editor.isActive("link")) chain.insertContent({ type: "text", text: link, marks: [{ type: "link", attrs: { href: link } }] }).run();
-    else chain.setLink({ href: link }).run();
+    // Afterwards the caret sits after the link, ready for the next words.
+    else chain.setLink({ href: link }).command(({ tr, commands }) => commands.setTextSelection(tr.selection.to)).run();
     setOpen(false);
   };
   return (
@@ -149,7 +152,7 @@ function LinkTool({ editor, on }: { editor: Editor; on: boolean }) {
       >
         <LinkIcon />
       </PopoverTrigger>
-      <PopoverPopup align="start" className="w-72 max-w-[calc(100vw-2rem)]">
+      <PopoverPopup align="start" className="w-72 max-w-[calc(100vw-2rem)]" finalFocus={page}>
         <form className="flex flex-col gap-2" onSubmit={submit}>
           <Input
             aria-invalid={bad || undefined}
@@ -204,6 +207,8 @@ function Toolbar({ editor, onPicture }: { editor: Editor; onPicture: () => void 
     }),
   });
   const run = () => editor.chain().focus();
+  // When a menu closes, the caret goes back into the document, not to the menu's button.
+  const page = useMemo(() => ({ current: editor.view.dom as HTMLElement }), [editor]);
   const style = STYLES.find(([, level]) => level === at.level) ?? STYLES[0];
 
   return (
@@ -220,7 +225,7 @@ function Toolbar({ editor, onPicture }: { editor: Editor; onPicture: () => void 
           {style[0]}
           <ChevronDownIcon />
         </MenuTrigger>
-        <MenuPopup align="start">
+        <MenuPopup align="start" finalFocus={page}>
           {STYLES.map(([label, level]) => (
             <MenuItem key={label} onClick={() => (level ? run().setHeading({ level }).run() : run().setParagraph().run())}>
               {label}
@@ -248,7 +253,7 @@ function Toolbar({ editor, onPicture }: { editor: Editor; onPicture: () => void 
           <MenuTrigger render={<Button aria-label="Table" className="shrink-0 bg-accent" size="icon-sm" title="Table" variant="ghost" />}>
             <TableIcon />
           </MenuTrigger>
-          <MenuPopup align="end">
+          <MenuPopup align="end" finalFocus={page}>
             <MenuItem onClick={() => run().addRowAfter().run()}>Add a row below</MenuItem>
             <MenuItem onClick={() => run().addColumnAfter().run()}>Add a column to the right</MenuItem>
             <MenuItem onClick={() => run().toggleHeaderRow().run()}>Switch the header row</MenuItem>
@@ -363,7 +368,8 @@ function Surface(props: { session: LiveDoc; user: PageProps["user"]; editable: b
     [session.id],
   );
 
-  const extensions = useMemo(() => [...content({ editing: true }), live(session, props.user), placeholder], [session, props.user]);
+  // Someone who can only read gets an editor that never writes by itself, so it is made again when the right changes.
+  const extensions = useMemo(() => [...content({ editing: editable }), live(session, props.user), placeholder], [session, props.user, editable]);
 
   const editor = useEditor(
     {

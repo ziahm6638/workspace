@@ -32,6 +32,14 @@ export interface LiveState {
 
 const ACK_WAIT = 10_000;
 
+// Versions travel as base64 inside JSON. Written out by hand because not every browser has the built-in yet.
+function toBase64(bytes: Uint8Array) {
+  let text = "";
+  for (const byte of bytes) text += String.fromCharCode(byte);
+  return btoa(text);
+}
+const fromBase64 = (text: string) => Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0));
+
 function frame(type: number, body: Uint8Array, seq?: number): Uint8Array<ArrayBuffer> {
   const head = seq === undefined ? 1 : 5;
   const out = new Uint8Array(body.length + head);
@@ -124,7 +132,7 @@ export class LiveDoc {
 
   /** Sends everything the server's version lacks, as one update. */
   private catchUp(serverVersion: string) {
-    const theirs = VersionVector.decode(Uint8Array.fromBase64(serverVersion));
+    const theirs = VersionVector.decode(fromBase64(serverVersion));
     if (this.doc.version().compare(theirs) === 0) {
       this.acked = this.seq;
       return;
@@ -136,12 +144,14 @@ export class LiveDoc {
   private connect() {
     if (this.closed || this.state.ended || this.ws) return;
     clearTimeout(this.retry);
+    // The browser says there is no network. It says so again when there is one.
+    if (!navigator.onLine) return;
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     const ws = new WebSocket(`${scheme}://${location.host}/api/docs/${encodeURIComponent(this.id)}/socket`);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
 
-    ws.onopen = () => ws.send(JSON.stringify({ t: "hello", peer: this.doc.peerIdStr, version: this.doc.version().encode().toBase64() }));
+    ws.onopen = () => ws.send(JSON.stringify({ t: "hello", peer: this.doc.peerIdStr, version: toBase64(this.doc.version().encode()) }));
     ws.onmessage = (event) => {
       if (ws !== this.ws) return;
       if (typeof event.data !== "string") {
