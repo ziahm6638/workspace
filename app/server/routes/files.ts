@@ -421,13 +421,15 @@ routes.post("/upload", async (c) => {
   const location = res.headers.get("location");
   // An empty file is complete as soon as it is created, and has no pieces to send.
   if (!location && size > 0) refuse(502, "The file server did not start the upload.");
-  return c.json({ ticket: location ? seal(location, ticketFor(files.user.id)) : null, name, chunkSize: CHUNK }, 201);
+  // Only the path is kept, so the pieces go to the address this server uses for the backend.
+  const at = location ? new URL(location, files.url) : null;
+  return c.json({ ticket: at ? seal(at.pathname + at.search, ticketFor(files.user.id)) : null, name, chunkSize: CHUNK }, 201);
 });
 
 routes.patch("/upload", async (c) => {
   const files = await filesFor(c);
   const location = open(c.req.header("x-upload-ticket") ?? "", ticketFor(files.user.id));
-  if (!location) refuse(400, "That upload is not valid. Start it again.");
+  if (!location?.startsWith("/")) refuse(400, "That upload is not valid. Start it again.");
   const offset = Number(c.req.query("offset"));
   if (!Number.isSafeInteger(offset) || offset < 0) refuse(400, "That piece has no valid position.");
   if (Number(c.req.header("content-length")) > CHUNK) refuse(413, "That piece is too large.");
@@ -459,13 +461,17 @@ routes.get("/content", async (c) => {
   const pass: Record<string, string> = { accept: "*/*" };
   const range = c.req.header("range");
   if (range && !thumb) pass.range = range;
-  const res = check(
-    await files(dav(root, parts) + (thumb ? "?preview=1&x=480&y=360&scalingup=0&a=1" : ""), {
-      headers: pass,
-      // No time limit on the transfer itself. It ends when the browser goes away.
-      signal: c.req.raw.signal,
-    }),
-  );
+  const answer = await files(dav(root, parts) + (thumb ? "?preview=1&x=480&y=360&scalingup=0&a=1" : ""), {
+    headers: pass,
+    // No time limit on the transfer itself. It ends when the browser goes away.
+    signal: c.req.raw.signal,
+  });
+  // Asking for a part of an empty file. The browser is told so, and treats the file as empty.
+  if (answer.status === 416) {
+    answer.body?.cancel().catch(() => {});
+    return c.body(null, 416);
+  }
+  const res = check(answer);
   // A shared file is its own root, so its name comes from the backend's answer.
   const sent = res.headers.get("content-disposition")?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
   let name = parts.at(-1) ?? "download";
