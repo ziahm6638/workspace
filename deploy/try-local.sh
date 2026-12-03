@@ -3,7 +3,7 @@
 # made-up secrets. For looking, not for real use: nothing is encrypted.
 #
 #   ./try-local.sh         start it; prints the address to open
-#   ./try-local.sh check   prove it works: accounts, one login, sharing, a meeting
+#   ./try-local.sh check   prove it works: accounts, one login, sharing, a meeting, search
 #   ./try-local.sh down    stop it and delete its data
 #
 # It uses ports 4300 to 4392. Needs docker, curl, jq and openssl.
@@ -105,6 +105,12 @@ check() {
   joined=$(post "$APP/api/meet/public/$(echo "$meeting" | jq -r .code)/join" -d '{"name":"Visitor"}')
   [ "$(echo "$joined" | jq -r '.token // empty' | wc -c)" -gt 100 ] || no "a visitor got no way in to the meeting: $joined"
   echo "ok  a visitor with the link got a token for $(echo "$joined" | jq -r .url)"
+
+  found=$(post -b "$a" "$APP/api/search?q=Trial")
+  failed=$(echo "$found" | jq -r '[.groups[] | select(.error != null) | .id] | join(" ")')
+  [ -z "$failed" ] || no "search could not ask: $failed"
+  [ "$(echo "$found" | jq -r '.groups[] | select(.id == "meet") | .items[0].title')" = Trial ] || no "search did not find the meeting: $found"
+  echo "ok  search asked all $(echo "$found" | jq '.groups | length') sources and found the meeting"
   echo "All checks passed ($APP)."
 }
 

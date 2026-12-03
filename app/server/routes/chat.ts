@@ -240,7 +240,7 @@ routes.get("/summary", async (c) => {
   return c.json({
     unread: unread.reduce((sum, room) => sum + room.unread, 0),
     invites: invites.length,
-    rooms: unread.slice(0, 6).map((room) => ({ id: room.id, name: room.name, kind: room.kind, unread: room.unread, last: room.last ? `${room.last.senderName}: ${room.last.text}` : "", ts: room.ts })),
+    rooms: unread.slice(0, 6).map((room) => ({ id: room.id, name: room.name, kind: room.kind, unread: room.unread, last: room.last ? (room.kind === "dm" ? room.last.text : `${room.last.senderName}: ${room.last.text}`) : "", ts: room.ts })),
   });
 });
 
