@@ -25,7 +25,8 @@ export interface RoomRow {
   /** False when anyone on this server can find and join it. */
   private: boolean;
   unread: number;
-  last: { text: string; sender: string; senderName: string } | null;
+  /** The newest message, for the preview line. */
+  last: { id: string; text: string; sender: string; senderName: string } | null;
   /** When something last happened here, for ordering. */
   ts: number;
   members: number;
@@ -211,7 +212,10 @@ export class SyncState {
         if (!item) continue;
         items.push(item);
         const text = preview(item);
-        if (text !== null && item.kind === "message") room.last = { text, sender: item.sender, senderName: item.senderName };
+        if (text !== null && item.kind === "message") room.last = { id: item.id, text, sender: item.sender, senderName: item.senderName };
+        // Keep the preview honest when the newest message is edited or deleted.
+        else if (item.kind === "edit" && room.last?.id === item.target && room.last.sender === item.sender) room.last = { ...room.last, text: item.text.replace(/\s+/g, " ").slice(0, 140) };
+        else if (item.kind === "redaction" && room.last?.id === item.target) room.last = { ...room.last, text: "Message deleted" };
       }
       if (!opts.quiet && (items.length || joined.timeline?.limited)) {
         out.timelines.push({ roomId: id, items, gap: joined.timeline?.limited === true });
