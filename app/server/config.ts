@@ -47,6 +47,9 @@ export const chatJwtSecret = shared("CHAT_JWT_SECRET", backendUrl("chat") !== nu
 /** The OpenID client secret Vikunja presents to this app. Vikunja holds the same value. */
 export const tasksOidcSecret = shared("TASKS_OIDC_CLIENT_SECRET", backendUrl("tasks") !== null);
 
+/** The header a trusted proxy puts the visitor's address in, lowercased, or null. Read by ./client-ip.ts. */
+export const clientIpHeader = env.CLIENT_IP_HEADER?.trim().toLowerCase() || null;
+
 /**
  * The LiveKit server Meet runs on, or null when it is not set up. Browsers connect
  * to `url` (ws:// or wss://); the key and secret sign access tokens and never leave this process.

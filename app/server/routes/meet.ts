@@ -3,11 +3,11 @@ import { createHmac } from "node:crypto";
 import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { type Context, Hono } from "hono";
-import { getConnInfo } from "hono/bun";
 import { HTTPException } from "hono/http-exception";
 import { AccessToken, DataPacket_Kind, RoomServiceClient, TrackSource } from "livekit-server-sdk";
 import { auth } from "../auth.ts";
-import { dataDir, devUiOrigin, livekit, production, publicUrl } from "../config.ts";
+import { clientIp } from "../client-ip.ts";
+import { dataDir, devUiOrigin, livekit, publicUrl } from "../config.ts";
 import { derive } from "../vault.ts";
 
 // The meet feature's server routes, mounted at /api/meet by the list in ../index.ts.
@@ -140,17 +140,6 @@ function tooMany(key: string, max: number): boolean {
   return recent.length > max;
 }
 
-/** The address a request came from. Behind a proxy that is the last hop the proxy recorded, which a visitor cannot set. */
-function address(c: Context): string {
-  const forwarded = production ? c.req.header("x-forwarded-for")?.split(",").pop()?.trim() : undefined;
-  if (forwarded) return forwarded;
-  try {
-    return getConnInfo(c).remote.address ?? "unknown";
-  } catch {
-    return "unknown";
-  }
-}
-
 // ---- The waiting list ----
 
 /** Someone asking to be let in. Kept in memory: a restart makes them ask again. */
@@ -240,13 +229,13 @@ async function present(meeting: Meeting, user: Person): Promise<boolean> {
 // ---- Join links, for anyone ----
 
 routes.get("/public/:code", (c) => {
-  if (tooMany(`look:${address(c)}`, 120)) fail(429, "Too many requests. Try again in a minute.");
+  if (tooMany(`look:${clientIp(c)}`, 120)) fail(429, "Too many requests. Try again in a minute.");
   const meeting = linked(c);
   return c.json({ configured: livekit !== null, title: meeting.title, lobby: meeting.lobby === 1 });
 });
 
 routes.post("/public/:code/join", async (c) => {
-  if (tooMany(`join:${address(c)}`, 20)) fail(429, "Too many attempts from this network. Try again in a minute.");
+  if (tooMany(`join:${clientIp(c)}`, 20)) fail(429, "Too many attempts from this network. Try again in a minute.");
   const meeting = linked(c);
   if (tooMany(`join-meeting:${meeting.id}`, 60)) fail(429, "Too many people are trying to join right now. Try again in a minute.");
   const name = text((await body(c)).name, 60) ?? fail(400, "Enter a name of up to 60 characters.");
@@ -257,7 +246,7 @@ routes.post("/public/:code/join", async (c) => {
 
 // Asked every couple of seconds by someone waiting. The ticket is theirs alone.
 routes.post("/public/:code/wait", async (c) => {
-  if (tooMany(`wait:${address(c)}`, 240)) fail(429, "Too many requests. Try again in a minute.");
+  if (tooMany(`wait:${clientIp(c)}`, 240)) fail(429, "Too many requests. Try again in a minute.");
   const meeting = linked(c);
   const ticket = (await body(c)).ticket;
   const entry = typeof ticket === "string" ? knocks.get(ticket) : undefined;
