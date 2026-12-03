@@ -8,12 +8,21 @@ const ui = new URL(process.env.DEV_UI_URL || "http://localhost:5173");
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  resolve: { alias: { "@": new URL("./src", import.meta.url).pathname } },
+  resolve: {
+    alias: [
+      { find: "@", replacement: new URL("./src", import.meta.url).pathname },
+      // The merging engine behind Docs is WebAssembly. Its "browser" build loads that by
+      // itself; the build Vite would pick while developing needs a plugin to do it.
+      { find: /^loro-crdt$/, replacement: "loro-crdt/browser" },
+    ],
+  },
+  optimizeDeps: { exclude: ["loro-crdt"] },
   build: { outDir: "dist/client" },
   server: {
     host: ui.hostname,
     port: Number(ui.port) || 5173,
     strictPort: true,
-    proxy: { "/api": `http://localhost:${process.env.PORT || 3000}` },
+    // ws: open documents are edited over a WebSocket under /api/docs.
+    proxy: { "/api": { target: `http://localhost:${process.env.PORT || 3000}`, ws: true } },
   },
 });

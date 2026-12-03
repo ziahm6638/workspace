@@ -18,6 +18,9 @@ const host = new URL(publicUrl).hostname;
 export const mailDomain = env.MAIL_DOMAIN?.trim().toLowerCase() || host;
 export const chatServerName = env.CHAT_SERVER_NAME?.trim().toLowerCase() || host;
 
+/** The largest picture, in megabytes, that can be put in a document. */
+export const docsImageMaxMb = Math.min(Math.max(Number(env.DOCS_IMAGE_MAX_MB) || 5, 1), 50);
+
 export const backends = [
   { id: "mail", name: "Stalwart", job: "Mail, calendar, contacts", url: url(env.MAIL_URL), probe: "/healthz/live" },
   { id: "files", name: "OpenCloud", job: "Files", url: url(env.FILES_URL), probe: "/.well-known/openid-configuration" },
