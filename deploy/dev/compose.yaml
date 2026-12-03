@@ -1,48 +1,55 @@
-# A whole deployment on one machine, for working on the app. Start it with ./up.sh.
+# A whole deployment on one machine, for working on the app. Start it with ./up.sh,
+# which fills in every ${...} below from the slot it was asked for (see stack.sh).
 #
 # Each service answers at the same address from this machine and from the other
 # containers: http://<name>.localhost:<port>. Browsers and curl resolve
 # *.localhost to this machine; inside the stack the network aliases below do it.
+# For that to work each service listens on its slot's port inside its container too.
 # A real deployment gives each service an HTTPS hostname instead (../compose.yaml).
-name: workspace-dev
 
 services:
   app:
     build: ../../app
     environment:
-      PUBLIC_URL: http://app.localhost:3000
+      PUBLIC_URL: ${APP_URL}
+      PORT: ${APP_PORT}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}
       SIGNUP_OPEN: "true"
-      MAIL_DOMAIN: workspace.localhost
-      MAIL_URL: http://mail.localhost:8080
-      FILES_URL: http://files.localhost:9200
-      CHAT_URL: http://chat.localhost:8008
-      TASKS_URL: http://tasks.localhost:3456
+      MAIL_DOMAIN: ${MAIL_DOMAIN}
+      MAIL_URL: ${MAIL_URL}
+      FILES_URL: ${FILES_URL}
+      CHAT_URL: ${CHAT_URL}
+      TASKS_URL: ${TASKS_URL}
       CHAT_JWT_SECRET: ${CHAT_JWT_SECRET}
       TASKS_OIDC_CLIENT_SECRET: ${TASKS_OIDC_CLIENT_SECRET}
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${APP_PORT}:${APP_PORT}"
     volumes:
-      - app-data:/data
+      # A folder, not a volume, so ./source.sh can run the app on the same accounts and keys.
+      - ${APP_DATA}:/data
     networks:
       default:
-        aliases: [app.localhost]
+        aliases: ["${APP_HOST}"]
 
   mail:
-    # up.sh finishes Stalwart's first-run setup and points it at the app for sign-in.
+    # stack.sh finishes Stalwart's first-run setup, points it at the app for
+    # sign-in and makes it listen on the slot's port as well as 8080.
     image: stalwartlabs/stalwart:v1
     init: true
+    depends_on:
+      app:
+        condition: service_healthy
     environment:
-      STALWART_PUBLIC_URL: http://mail.localhost:8080
+      STALWART_PUBLIC_URL: ${MAIL_URL}
       STALWART_RECOVERY_ADMIN: admin:${MAIL_ADMIN_PASSWORD}
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${MAIL_PORT}:${MAIL_PORT}"
     volumes:
       - mail-etc:/etc/stalwart
       - mail-data:/var/lib/stalwart
     networks:
       default:
-        aliases: [mail.localhost]
+        aliases: ["${MAIL_HOST}"]
 
   files:
     image: opencloudeu/opencloud-rolling:latest
@@ -52,51 +59,52 @@ services:
     entrypoint: /bin/sh
     command: ["-c", "opencloud init --insecure true || true; exec opencloud server"]
     environment:
-      OC_URL: http://files.localhost:9200
+      OC_URL: ${FILES_URL}
       OC_INSECURE: "true"
       PROXY_TLS: "false"
-      PROXY_HTTP_ADDR: 0.0.0.0:9200
+      PROXY_HTTP_ADDR: 0.0.0.0:${FILES_PORT}
       IDM_CREATE_DEMO_USERS: "false"
       IDM_ADMIN_PASSWORD: ${FILES_ADMIN_PASSWORD}
       # Sign-in comes from the app, so OpenCloud's own identity provider stays off.
       OC_EXCLUDE_RUN_SERVICES: idp
-      OC_OIDC_ISSUER: http://app.localhost:3000/api/auth
+      OC_OIDC_ISSUER: ${APP_URL}/api/auth
       PROXY_OIDC_REWRITE_WELLKNOWN: "true"
       PROXY_OIDC_ACCESS_TOKEN_VERIFY_METHOD: jwt
       # Only tokens the app made out to this server count. Without this line, a token for another backend would too.
-      PROXY_OIDC_AUDIENCES: http://files.localhost:9200
+      PROXY_OIDC_AUDIENCES: ${FILES_URL}
       PROXY_USER_OIDC_CLAIM: preferred_username
       PROXY_USER_CS3_CLAIM: username
       PROXY_AUTOPROVISION_ACCOUNTS: "true"
       PROXY_ROLE_ASSIGNMENT_DRIVER: default
     ports:
-      - "127.0.0.1:9200:9200"
+      - "127.0.0.1:${FILES_PORT}:${FILES_PORT}"
     volumes:
       - files-etc:/etc/opencloud
       - files-data:/var/lib/opencloud
     networks:
       default:
-        aliases: [files.localhost]
+        aliases: ["${FILES_HOST}"]
 
   chat:
     image: ghcr.io/matrix-construct/tuwunel:latest
     environment:
-      TUWUNEL_SERVER_NAME: app.localhost
+      # Matrix names end in the app's hostname, as in a real deployment.
+      TUWUNEL_SERVER_NAME: ${APP_HOST}
       TUWUNEL_DATABASE_PATH: /var/lib/tuwunel/db
       TUWUNEL_ADDRESS: 0.0.0.0
-      TUWUNEL_PORT: "8008"
+      TUWUNEL_PORT: ${CHAT_PORT}
       TUWUNEL_ALLOW_FEDERATION: "false"
       # Accounts are created by a login token the app signs, so open registration is off.
       TUWUNEL_ALLOW_REGISTRATION: "false"
       TUWUNEL_JWT__ENABLE: "true"
       TUWUNEL_JWT__KEY: ${CHAT_JWT_SECRET}
     ports:
-      - "127.0.0.1:8008:8008"
+      - "127.0.0.1:${CHAT_PORT}:${CHAT_PORT}"
     volumes:
       - chat-data:/var/lib/tuwunel
     networks:
       default:
-        aliases: [chat.localhost]
+        aliases: ["${CHAT_HOST}"]
 
   tasks-volumes:
     # New volumes belong to root and Vikunja runs as user 1000, so hand them over first.
@@ -115,27 +123,27 @@ services:
       tasks-volumes:
         condition: service_completed_successfully
     environment:
-      VIKUNJA_SERVICE_PUBLICURL: http://tasks.localhost:3456/
+      VIKUNJA_SERVICE_PUBLICURL: ${TASKS_URL}/
+      VIKUNJA_SERVICE_INTERFACE: :${TASKS_PORT}
       VIKUNJA_DATABASE_TYPE: sqlite
       VIKUNJA_DATABASE_PATH: /db/vikunja.db
       VIKUNJA_SERVICE_JWTSECRET: ${TASKS_JWT_SECRET}
       VIKUNJA_SERVICE_ENABLEREGISTRATION: "false"
       VIKUNJA_AUTH_OPENID_ENABLED: "true"
       VIKUNJA_AUTH_OPENID_PROVIDERS_WORKSPACE_NAME: Workspace
-      VIKUNJA_AUTH_OPENID_PROVIDERS_WORKSPACE_AUTHURL: http://app.localhost:3000/api/auth
+      VIKUNJA_AUTH_OPENID_PROVIDERS_WORKSPACE_AUTHURL: ${APP_URL}/api/auth
       VIKUNJA_AUTH_OPENID_PROVIDERS_WORKSPACE_CLIENTID: workspace-tasks
       VIKUNJA_AUTH_OPENID_PROVIDERS_WORKSPACE_CLIENTSECRET: ${TASKS_OIDC_CLIENT_SECRET}
     ports:
-      - "127.0.0.1:3456:3456"
+      - "127.0.0.1:${TASKS_PORT}:${TASKS_PORT}"
     volumes:
       - tasks-files:/app/vikunja/files
       - tasks-db:/db
     networks:
       default:
-        aliases: [tasks.localhost]
+        aliases: ["${TASKS_HOST}"]
 
 volumes:
-  app-data:
   mail-etc:
   mail-data:
   files-etc:

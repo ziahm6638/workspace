@@ -79,7 +79,7 @@ curl -u "admin:$MAIL_ADMIN_PASSWORD" https://mail.example.com/jmap \
   ]}'
 ```
 
-Then restart Stalwart with `docker compose restart mail`. From then on it only accepts accounts that come from the app, and the admin account its wizard gave you stops working. The recovery admin, `admin` with `MAIL_ADMIN_PASSWORD`, keeps working, so leave `STALWART_RECOVERY_ADMIN` set. To go back, send the second call again with `"directoryId": null` and restart once more.
+Then restart Stalwart with `docker compose restart mail`. Stalwart reads the app's sign-in details once, when it starts. If the app is not answering at that moment, Stalwart refuses every sign-in until you restart it again with the app up. From then on it only accepts accounts that come from the app, and the admin account its wizard gave you stops working. The recovery admin, `admin` with `MAIL_ADMIN_PASSWORD`, keeps working, so leave `STALWART_RECOVERY_ADMIN` set. To go back, send the second call again with `"directoryId": null` and restart once more.
 
 Three limits to know about:
 
@@ -129,7 +129,7 @@ docker run -d -p 3000:3000 -v workspace-data:/data --env-file app/.env workspace
 
 ## Try it all on one machine
 
-`deploy/dev/` runs the app and the four backends together, already set up for one login. You need Docker, `curl`, `openssl` and `jq`. Each service uses its usual port on this machine, so those five ports have to be free: 3000 for the app, then the four in the table above.
+`deploy/dev/` runs the app and the four backends together, already set up for one login. You need Docker, `curl`, `openssl` and `jq`.
 
 ```sh
 cd deploy/dev
@@ -138,7 +138,49 @@ cd deploy/dev
 ./reset.sh    # stop it and delete all its data
 ```
 
-Then open `http://app.localhost:3000`. The stack starts empty, so the first account you create is the owner. `up.sh` makes its own secrets on the first run and keeps them in `deploy/dev/.env`.
+`up.sh` prints the app's address, `http://app.localhost:3000`. The stack starts empty, so the first account you create is the owner. Each service uses its usual port on this machine: 3000 for the app, then the four in the table above.
+
+### Work on the app
+
+`./source.sh` starts the same backends and runs the app from the code in `app/`, with no container for it. The server restarts and the page reloads when you save a file. It needs [Bun](https://bun.sh).
+
+```sh
+cd deploy/dev
+./source.sh   # prints two addresses; stop the app with Ctrl-C
+```
+
+Open the first address it prints, `http://app.localhost:5173`, for the interface. Use the second, `http://app.localhost:3000`, for `curl` and `./smoke.sh`. Accounts are the same ones `./up.sh` uses, so you can go back and forth between the two.
+
+### Several copies at once
+
+Set `WS_DEV_SLOT` to a number from 1 to 9 to get a separate copy: its own containers, data, secrets, hostnames and ports. Every script takes it.
+
+```sh
+WS_DEV_SLOT=1 ./source.sh
+WS_DEV_SLOT=1 ./smoke.sh
+WS_DEV_SLOT=1 ./reset.sh
+```
+
+Slot 1 answers at `http://app.s1.localhost:3010`, with the interface on port 5183. Each slot adds 10 to every port. OpenCloud is the exception: its other slots start at 9510.
+
+### Add a feature
+
+A feature has one folder on each side, and one line in each of two lists.
+
+| Part | File | Registered in |
+| --- | --- | --- |
+| Server routes, served under `/api/<name>` | `app/server/routes/<name>.ts`, which exports a Hono app | The `features` list in `app/server/index.ts` |
+| Page, shown at `/<name>` | `app/src/pages/<name>/index.tsx`, which exports the page | The `sections` list in `app/src/App.tsx` |
+
+Mail, calendar, files, chat and tasks already have both. A route reaches its backend as the signed-in person through `app/server/backends.ts`:
+
+```ts
+routes.get("/projects", async (c) => {
+  const tasks = await tasksFor(c);
+  const res = await tasks("/api/v1/projects");
+  return c.json(await res.json(), res.status as 200);
+});
+```
 
 ## Where this is going
 

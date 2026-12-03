@@ -1,10 +1,12 @@
 #!/bin/sh
-# Proves one login reaches all four backends. Needs the stack from ./up.sh, plus curl and jq.
+# Proves one login reaches all four backends. Needs the stack from ./up.sh or
+# ./source.sh in the same WS_DEV_SLOT, plus curl and jq.
 # It creates two throwaway accounts on every run; ./reset.sh clears them.
 set -eu
-cd "$(dirname "$0")"
+. "$(dirname "$0")/stack.sh"
+load_secrets
 
-APP=http://app.localhost:3000
+APP=$APP_URL
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
@@ -35,9 +37,9 @@ identities() {
 }
 # check <letter> <handle> <cached>: every backend must name this user, with the expected cache state.
 check() {
-  want="mail $2@workspace.localhost cached=$3
+  want="mail $2@$MAIL_DOMAIN cached=$3
 files $2 cached=$3
-chat @$2:app.localhost cached=$3
+chat @$2:$APP_HOST cached=$3
 tasks $2 cached=$3"
   got=$(identities "$1")
   [ "$got" = "$want" ] || fail "user $2 expected:
@@ -49,6 +51,10 @@ $got"
 
 a=$(sign_up a)
 b=$(sign_up b)
+
+down=$(curl -fsS -b "$work/a.jar" "$APP/api/services" | jq -r '[.services[] | select(.up | not) | .id] | join(" ")')
+[ -z "$down" ] || fail "the app cannot reach: $down"
+echo "ok  the app reaches all four backends"
 [ "$a" != "$b" ] || fail "both accounts got the same handle"
 
 for user in "a $a" "b $b"; do
@@ -59,11 +65,16 @@ for user in "a $a" "b $b"; do
   check "$1" "$2" true
 done
 
-docker compose restart app > /dev/null 2>&1
-until curl -fsS -o /dev/null "$APP/api/health" 2>/dev/null; do sleep 1; done
-echo "ok  $a, after restarting the app:"
-check a "$a" true
-echo "ok  $b, after restarting the app:"
-check b "$b" true
+# When the app is a container, restart it and check the stored credentials survived.
+if [ -n "$(compose ps -q app 2>/dev/null)" ]; then
+  compose restart app > /dev/null 2>&1
+  until curl -fsS -o /dev/null "$APP/api/health" 2>/dev/null; do sleep 1; done
+  echo "ok  $a, after restarting the app:"
+  check a "$a" true
+  echo "ok  $b, after restarting the app:"
+  check b "$b" true
+else
+  echo "--  the app runs from source here, so the restart check is skipped"
+fi
 
-echo "All checks passed."
+echo "All checks passed on slot $SLOT ($APP)."

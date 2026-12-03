@@ -9,6 +9,8 @@ export const port = Number(env.PORT) || 3000;
 export const publicUrl = url(env.PUBLIC_URL) ?? `http://localhost:${port}`;
 export const dataDir = resolve(env.DATA_DIR?.trim() || "./data");
 export const signupOpen = env.SIGNUP_OPEN === "true";
+/** Outside production, the address of the Vite dev server, whose pages may call this server. */
+export const devUiOrigin = production ? null : new URL(url(env.DEV_UI_URL) ?? "http://localhost:5173").origin;
 
 // Handles become mailboxes on this domain and Matrix names on this server name.
 // Both default to the app's own hostname.

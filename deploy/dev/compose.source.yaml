@@ -1,0 +1,15 @@
+# Added by ./source.sh, when the app runs from source on this machine instead of
+# in a container. The backends then find the app on the host, and no longer
+# wait for an app container before they start.
+services:
+  mail:
+    extra_hosts: ["${APP_HOST}:host-gateway"]
+    depends_on: !reset {}
+  files:
+    extra_hosts: ["${APP_HOST}:host-gateway"]
+    depends_on: !reset {}
+  tasks:
+    extra_hosts: ["${APP_HOST}:host-gateway"]
+    depends_on: !override
+      tasks-volumes:
+        condition: service_completed_successfully

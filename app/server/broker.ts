@@ -33,7 +33,8 @@ interface Credential {
   expiresAt: number | null;
 }
 
-class BrokerError extends Error {}
+/** A sign-in to a backend that did not work. The message is safe to show. */
+export class BrokerError extends Error {}
 const b64 = (data: Buffer | string) => Buffer.from(data).toString("base64url");
 const timeout = () => AbortSignal.timeout(8000);
 
@@ -154,17 +155,22 @@ async function credential(id: BackendId, user: BrokerUser, headers: Headers, fre
   return { ...made, cached: false };
 }
 
-/** Calls a backend's API as the user. A cached credential the backend no longer accepts is replaced once. */
+/**
+ * Calls a backend's API as the user. A cached credential the backend no longer accepts is replaced once.
+ * `path` is relative to the backend's address, or a full address on that same backend.
+ */
 export async function backendFetch(id: BackendId, user: BrokerUser, headers: Headers, path: string, init: RequestInit = {}) {
   const url = backendUrl(id);
   if (!url) throw new BrokerError("Not configured");
+  const target = path.startsWith("/") ? url + path : path;
+  // The credential is only ever sent to the backend it is for.
+  if (target !== url && !target.startsWith(`${url}/`)) throw new BrokerError(`That address is not on the ${id} backend.`);
   const call = async (fresh: boolean) => {
     const cred = await credential(id, user, headers, fresh);
-    const res = await fetch(url + path, {
-      ...init,
-      headers: { accept: "application/json", ...init.headers, authorization: `Bearer ${cred.token}` },
-      signal: timeout(),
-    });
+    const sent = new Headers(init.headers);
+    if (!sent.has("accept")) sent.set("accept", "application/json");
+    sent.set("authorization", `Bearer ${cred.token}`);
+    const res = await fetch(target, { ...init, headers: sent, signal: init.signal ?? timeout() });
     return { res, cached: cred.cached };
   };
   const first = await call(false);

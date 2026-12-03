@@ -6,7 +6,7 @@ import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { getMigrations } from "better-auth/db/migration";
 import { jwt } from "better-auth/plugins";
-import { backendUrl, dataDir, production, publicUrl, secret, signupOpen, tasksOidcSecret } from "./config.ts";
+import { backendUrl, dataDir, devUiOrigin, publicUrl, secret, signupOpen, tasksOidcSecret } from "./config.ts";
 import { derive, sha256 } from "./vault.ts";
 
 const file = join(dataDir, "auth.sqlite");
@@ -87,7 +87,7 @@ export const auth = betterAuth({
   baseURL: publicUrl,
   secret,
   database: db,
-  trustedOrigins: production ? [] : ["http://localhost:5173"],
+  trustedOrigins: devUiOrigin ? [devUiOrigin] : [],
   emailAndPassword: { enabled: true, minPasswordLength: 10 },
   user: {
     additionalFields: {

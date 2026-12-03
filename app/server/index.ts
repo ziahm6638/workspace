@@ -1,12 +1,14 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { serveStatic } from "hono/bun";
 import { secureHeaders } from "hono/secure-headers";
 import { oauthProviderAuthServerMetadata, oauthProviderOpenIdConfigMetadata } from "@better-auth/oauth-provider";
 import { auth, claimHandle, signupAllowed, userCount } from "./auth.ts";
-import { identifyAll } from "./broker.ts";
-import { backendUrl, chatServerName, mailDomain, port, production, publicUrl } from "./config.ts";
+import { currentUser } from "./backends.ts";
+import { BrokerError, identifyAll } from "./broker.ts";
+import { backendUrl, chatServerName, devUiOrigin, mailDomain, port, publicUrl } from "./config.ts";
 import { checkServices } from "./services.ts";
 
 // The built server sits in dist/ beside client/. Run from source, it sits in server/.
@@ -14,7 +16,27 @@ const bundled = join(import.meta.dir, "client");
 const dist = existsSync(bundled) ? bundled : join(import.meta.dir, "..", "dist", "client");
 const app = new Hono();
 
+// Feature modules. Each file in routes/ exports a Hono app, served under /api/<name>.
+// A new feature adds its file and one line here.
+const features: Record<string, Hono> = {
+  mail: (await import("./routes/mail.ts")).default,
+  calendar: (await import("./routes/calendar.ts")).default,
+  files: (await import("./routes/files.ts")).default,
+  chat: (await import("./routes/chat.ts")).default,
+  tasks: (await import("./routes/tasks.ts")).default,
+};
+
 app.use(secureHeaders());
+
+app.onError((error, c) => {
+  if (error instanceof HTTPException) return error.getResponse();
+  // A backend that could not be signed in to or reached.
+  if (error instanceof BrokerError) return c.json({ error: error.message }, 502);
+  const timedOut = error instanceof Error && error.name === "TimeoutError";
+  if (timedOut) return c.json({ error: "The backend took too long to answer." }, 504);
+  console.error(error);
+  return c.json({ error: "Something went wrong on the server." }, 500);
+});
 
 app.get("/api/health", (c) => c.json({ ok: true }));
 
@@ -47,7 +69,7 @@ if (chatUrl) {
 app.post("/api/me/handle", async (c) => {
   // The backends live on sibling hostnames, which browsers treat as the same site, so check who is asking.
   const origin = c.req.header("origin");
-  if (origin && origin !== new URL(publicUrl).origin && (production || origin !== "http://localhost:5173")) {
+  if (origin && origin !== new URL(publicUrl).origin && origin !== devUiOrigin) {
     return c.json({ error: "Not allowed from this page." }, 403);
   }
   const session = await auth.api.getSession({ headers: c.req.raw.headers });
@@ -60,12 +82,9 @@ app.post("/api/me/handle", async (c) => {
 
 // Who each backend says the signed-in user is, from one real call to each.
 app.get("/api/me/backends", async (c) => {
-  const session = await auth.api.getSession({ headers: c.req.raw.headers });
-  if (!session) return c.json({ error: "Sign in first." }, 401);
-  const { id, handle } = session.user;
-  if (!handle) return c.json({ error: "Choose a handle first." }, 409);
+  const user = await currentUser(c);
   c.header("Cache-Control", "no-store");
-  return c.json({ handle, chatServerName, mailDomain, backends: await identifyAll({ id, handle }, c.req.raw.headers) });
+  return c.json({ handle: user.handle, chatServerName, mailDomain, backends: await identifyAll(user, c.req.raw.headers) });
 });
 
 app.get("/api/services", async (c) => {
@@ -74,6 +93,8 @@ app.get("/api/services", async (c) => {
   c.header("Cache-Control", "no-store");
   return c.json({ services: await checkServices() });
 });
+
+for (const [name, routes] of Object.entries(features)) app.route(`/api/${name}`, routes);
 
 app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 

@@ -11,19 +11,14 @@ import {
   SunIcon,
   VideoIcon,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { type ComponentType, type LazyExoticComponent, lazy, Suspense, useEffect, useState } from "react";
 import { InsetShell } from "@/components/inset-shell";
 import { SignIn, type SignInMode, type SignInResult } from "@/components/sign-in";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { authClient } from "@/lib/auth-client";
 import { ChooseHandle } from "@/pages/choose-handle";
-import { Home } from "@/pages/home";
-import { NotConnected } from "@/pages/not-connected";
-import { SampleNote } from "@/pages/sample-note";
-
-const Drive = lazy(() => import("@/components/drive").then((m) => ({ default: m.Drive })));
-const CalendarWeek = lazy(() => import("@/components/calendar-week").then((m) => ({ default: m.CalendarWeek })));
+import type { PageProps } from "@/pages/page";
 
 const PRODUCT = "Workspace";
 
@@ -31,19 +26,20 @@ interface Section {
   id: string;
   label: string;
   icon: LucideIcon;
-  /** What an unconnected section will show once it is wired up. */
-  pending?: string;
+  page: LazyExoticComponent<ComponentType<PageProps>>;
 }
 
+// The sections of the app. Each page is the default export of src/pages/<id>/index.tsx,
+// shown at /<id>. A new feature adds its folder and one line here.
 const sections: Section[] = [
-  { id: "home", label: "Home", icon: HouseIcon },
-  { id: "mail", label: "Mail", icon: MailIcon, pending: "Your mailbox on the Stalwart server will appear here." },
-  { id: "calendar", label: "Calendar", icon: CalendarIcon },
-  { id: "files", label: "Files", icon: FolderIcon },
-  { id: "chat", label: "Chat", icon: MessageSquareIcon, pending: "Your Matrix rooms on the Tuwunel server will appear here." },
-  { id: "tasks", label: "Tasks", icon: CheckSquareIcon, pending: "Your projects and tasks from Vikunja will appear here." },
-  { id: "docs", label: "Docs", icon: FileTextIcon, pending: "Shared documents need the hub server, which is not written yet." },
-  { id: "meet", label: "Meet", icon: VideoIcon, pending: "Meetings need a LiveKit server, which is not wired in yet." },
+  { id: "home", label: "Home", icon: HouseIcon, page: lazy(() => import("@/pages/home")) },
+  { id: "mail", label: "Mail", icon: MailIcon, page: lazy(() => import("@/pages/mail")) },
+  { id: "calendar", label: "Calendar", icon: CalendarIcon, page: lazy(() => import("@/pages/calendar")) },
+  { id: "files", label: "Files", icon: FolderIcon, page: lazy(() => import("@/pages/files")) },
+  { id: "chat", label: "Chat", icon: MessageSquareIcon, page: lazy(() => import("@/pages/chat")) },
+  { id: "tasks", label: "Tasks", icon: CheckSquareIcon, page: lazy(() => import("@/pages/tasks")) },
+  { id: "docs", label: "Docs", icon: FileTextIcon, page: lazy(() => import("@/pages/docs")) },
+  { id: "meet", label: "Meet", icon: VideoIcon, page: lazy(() => import("@/pages/meet")) },
 ];
 
 const sectionFromPath = () => {
@@ -142,8 +138,6 @@ function SignInPage() {
   );
 }
 
-const fill = "h-auto min-h-0 flex-1";
-
 export function App() {
   const session = authClient.useSession();
   const [active, go] = useSection();
@@ -182,21 +176,7 @@ export function App() {
       user={{ name, email, initials }}
     >
       <Suspense fallback={<Loading />}>
-        {active === "home" ? (
-          <Home name={name} />
-        ) : active === "files" ? (
-          <div className="flex h-full flex-col">
-            <SampleNote>These are sample files. Your OpenCloud files will replace them once this page is connected.</SampleNote>
-            <Drive className={fill} workspace="Sample files" />
-          </div>
-        ) : active === "calendar" ? (
-          <div className="flex h-full flex-col">
-            <SampleNote>These are sample events. Your Stalwart calendars will replace them once this page is connected.</SampleNote>
-            <CalendarWeek className={fill} />
-          </div>
-        ) : (
-          <NotConnected icon={section.icon} label={section.label} pending={section.pending ?? ""} />
-        )}
+        <section.page user={{ name, email, handle }} />
       </Suspense>
     </InsetShell>
   );

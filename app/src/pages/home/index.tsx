@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import type { PageProps } from "@/pages/page";
 
 interface ServiceStatus {
   id: string;
@@ -20,7 +21,7 @@ interface BackendIdentity {
   detail: string;
 }
 
-export function Home({ name }: { name: string }) {
+export default function Home({ user }: PageProps) {
   const [services, setServices] = useState<ServiceStatus[] | null>(null);
   const [identities, setIdentities] = useState<BackendIdentity[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -69,7 +70,7 @@ export function Home({ name }: { name: string }) {
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 py-8 sm:px-6 sm:py-12">
       <div>
-        <h1 className="font-semibold text-xl tracking-tight">Hello, {name.split(/\s+/)[0]}</h1>
+        <h1 className="font-semibold text-xl tracking-tight">Hello, {user.name.split(/\s+/)[0]}</h1>
         <p aria-live="polite" className="mt-1 text-muted-foreground">
           {summary}
         </p>
