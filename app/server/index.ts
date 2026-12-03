@@ -24,6 +24,7 @@ const features: Record<string, Hono> = {
   files: (await import("./routes/files.ts")).default,
   chat: (await import("./routes/chat.ts")).default,
   tasks: (await import("./routes/tasks.ts")).default,
+  meet: (await import("./routes/meet.ts")).default,
 };
 
 app.use(secureHeaders());
