@@ -18,6 +18,9 @@ const host = new URL(publicUrl).hostname;
 export const mailDomain = env.MAIL_DOMAIN?.trim().toLowerCase() || host;
 export const chatServerName = env.CHAT_SERVER_NAME?.trim().toLowerCase() || host;
 
+/** The largest picture, in megabytes, that can be put in a document. */
+export const docsImageMaxMb = Math.min(Math.max(Number(env.DOCS_IMAGE_MAX_MB) || 5, 1), 50);
+
 export const backends = [
   { id: "mail", name: "Stalwart", job: "Mail, calendar, contacts", url: url(env.MAIL_URL), probe: "/healthz/live" },
   { id: "files", name: "OpenCloud", job: "Files", url: url(env.FILES_URL), probe: "/.well-known/openid-configuration" },
@@ -68,6 +71,20 @@ export const smtp =
 
 /** Sign-in limits are on in production. RATE_LIMIT=true turns them on elsewhere, to try them. */
 export const rateLimited = production || env.RATE_LIMIT === "true";
+
+/** The header a trusted proxy puts the visitor's address in, lowercased, or null. Read by ./client-ip.ts. */
+export const clientIpHeader = env.CLIENT_IP_HEADER?.trim().toLowerCase() || null;
+
+/**
+ * The LiveKit server Meet runs on, or null when it is not set up. Browsers connect
+ * to `url` (ws:// or wss://); the key and secret sign access tokens and never leave this process.
+ */
+export const livekit = (() => {
+  const address = url(env.LIVEKIT_URL);
+  const key = env.LIVEKIT_API_KEY?.trim();
+  const keySecret = env.LIVEKIT_API_SECRET?.trim();
+  return address && key && keySecret ? { url: address, key, secret: keySecret } : null;
+})();
 
 mkdirSync(dataDir, { recursive: true });
 

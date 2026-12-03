@@ -63,7 +63,7 @@ async function manager(c: Context, admins: boolean) {
 const hits = new Map<string, { count: number; until: number }>();
 function limit(c: Context, name: string, max: number, seconds: number) {
   if (!rateLimited) return;
-  const key = `${clientIp(c) ?? "unknown"}|${name}`;
+  const key = `${clientIp(c)}|${name}`;
   const now = Date.now();
   if (hits.size > 10_000) for (const [k, v] of hits) if (v.until <= now) hits.delete(k);
   const entry = hits.get(key);

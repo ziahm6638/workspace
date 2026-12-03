@@ -57,7 +57,7 @@ export const resetLinkFor = new AsyncLocalStorage<{ link?: string }>();
 export const RESET_LINK_MINUTES = 30;
 
 /** The address a rate limit counts by. index.ts sets this header itself on every request it passes to Better Auth. */
-export const CLIENT_IP_HEADER = "x-workspace-client-ip";
+export const VISITOR_IP_HEADER = "x-workspace-client-ip";
 
 /**
  * Called whenever a signed-in person's session is read, so it has to be cheap.
@@ -165,7 +165,7 @@ export const auth = betterAuth({
   session: { additionalFields: { lastUsedAt: { type: "number", required: false, input: false, returned: false } } },
   advanced: {
     useSecureCookies: publicUrl.startsWith("https://"),
-    ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
+    ipAddress: { ipAddressHeaders: [VISITOR_IP_HEADER] },
   },
   // Counted per address, in memory. The defaults allow three sign-in attempts every
   // ten seconds; these are slower, which suits a server with a handful of people.

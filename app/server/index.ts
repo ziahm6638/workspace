@@ -27,6 +27,8 @@ const features: Record<string, Hono> = {
   chat: (await import("./routes/chat.ts")).default,
   tasks: (await import("./routes/tasks.ts")).default,
   accounts: (await import("./routes/accounts.ts")).default,
+  meet: (await import("./routes/meet.ts")).default,
+  docs: (await import("./routes/docs.ts")).default,
 };
 
 app.use(secureHeaders());
@@ -117,4 +119,7 @@ app.get(
 
 console.log(`Workspace app listening on port ${port} (${publicUrl})`);
 
-export default { port, fetch: app.fetch };
+// Open documents are edited over a WebSocket. Its handlers are in routes/docs.ts.
+const { websocket } = await import("./routes/docs.ts");
+
+export default { port, fetch: app.fetch, websocket };

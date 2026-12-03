@@ -21,7 +21,7 @@ trap 'trap - INT TERM EXIT; kill 0' INT TERM EXIT
 wait_for "$APP_URL/api/health"
 
 # The backends read the app's sign-in details when they start, so they come second.
-compose up -d mail files chat tasks
+compose up -d mail files chat tasks meet
 setup_mail
 wait_for_backends
 

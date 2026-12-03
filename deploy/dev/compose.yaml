@@ -22,6 +22,9 @@ services:
       TASKS_URL: ${TASKS_URL}
       CHAT_JWT_SECRET: ${CHAT_JWT_SECRET}
       TASKS_OIDC_CLIENT_SECRET: ${TASKS_OIDC_CLIENT_SECRET}
+      LIVEKIT_URL: ${LIVEKIT_URL}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
     ports:
       - "127.0.0.1:${APP_PORT}:${APP_PORT}"
     volumes:
@@ -105,6 +108,27 @@ services:
     networks:
       default:
         aliases: ["${CHAT_HOST}"]
+
+  # LiveKit in its development mode, for Meet. Browsers send sound and video to
+  # the two rtc ports on this machine, so it is told to give out 127.0.0.1.
+  meet:
+    image: livekit/livekit-server:latest
+    command: --dev --bind 0.0.0.0
+    environment:
+      LIVEKIT_CONFIG: |
+        port: ${MEET_PORT}
+        rtc:
+          tcp_port: ${MEET_RTC_TCP_PORT}
+          udp_port: ${MEET_RTC_UDP_PORT}
+          use_external_ip: false
+          node_ip: 127.0.0.1
+    ports:
+      - "127.0.0.1:${MEET_PORT}:${MEET_PORT}"
+      - "127.0.0.1:${MEET_RTC_TCP_PORT}:${MEET_RTC_TCP_PORT}"
+      - "127.0.0.1:${MEET_RTC_UDP_PORT}:${MEET_RTC_UDP_PORT}/udp"
+    networks:
+      default:
+        aliases: ["${MEET_HOST}"]
 
   tasks-volumes:
     # New volumes belong to root and Vikunja runs as user 1000, so hand them over first.

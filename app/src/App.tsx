@@ -61,6 +61,9 @@ function Bare({ children }: { children: ReactNode }) {
   );
 }
 
+// A meeting link. It is the one page that also opens for someone who is not signed in.
+const JoinMeeting = lazy(() => import("@/pages/meet/join"));
+
 const sectionFromPath = () => {
   const id = location.pathname.split("/")[1] || "home";
   return sections.some((s) => s.id === id) ? id : "home";
@@ -196,6 +199,14 @@ export function App() {
       <Bare>
         <AcceptInvite product={PRODUCT} signedInAs={session.data?.user.name} />
       </Bare>
+    );
+  }
+  if (location.pathname.startsWith("/join/")) {
+    const account = session.data?.user;
+    return (
+      <Suspense fallback={<Loading />}>
+        <JoinMeeting user={account?.handle ? { name: account.name } : null} />
+      </Suspense>
     );
   }
   if (!session.data) return <SignInPage setStep={setSignInStep} step={signInStep} />;
