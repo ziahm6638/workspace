@@ -6,7 +6,7 @@ import { secureHeaders } from "hono/secure-headers";
 import { oauthProviderAuthServerMetadata, oauthProviderOpenIdConfigMetadata } from "@better-auth/oauth-provider";
 import { auth, claimHandle, signupAllowed, userCount } from "./auth.ts";
 import { identifyAll } from "./broker.ts";
-import { backendUrl, chatServerName, mailDomain, port, publicUrl } from "./config.ts";
+import { backendUrl, chatServerName, mailDomain, port, production, publicUrl } from "./config.ts";
 import { checkServices } from "./services.ts";
 
 // The built server sits in dist/ beside client/. Run from source, it sits in server/.
@@ -45,6 +45,11 @@ if (chatUrl) {
 
 // Accounts made before handles existed pick one here, once.
 app.post("/api/me/handle", async (c) => {
+  // The backends live on sibling hostnames, which browsers treat as the same site, so check who is asking.
+  const origin = c.req.header("origin");
+  if (origin && origin !== new URL(publicUrl).origin && (production || origin !== "http://localhost:5173")) {
+    return c.json({ error: "Not allowed from this page." }, 403);
+  }
   const session = await auth.api.getSession({ headers: c.req.raw.headers });
   if (!session) return c.json({ error: "Sign in first." }, 401);
   const body = (await c.req.json().catch(() => null)) as { handle?: unknown } | null;

@@ -1,14 +1,20 @@
 # The four backend servers for phase one. Copy .env.example to .env and fill it in first.
 # Put a reverse proxy with TLS in front, one hostname per service.
+#
+# Every server takes its accounts from the app (../app), which must be running
+# at https://${APP_HOST} before files and tasks start. The README has the steps.
 services:
   mail:
     # Stalwart: mail, calendar, contacts. First start opens a setup wizard on port 8080.
     # See https://stalw.art/docs/install/platform/docker
+    # Sign-in is pointed at the app afterwards, with the two calls in the README.
     image: stalwartlabs/stalwart:v1
     init: true
     restart: unless-stopped
     environment:
       STALWART_PUBLIC_URL: https://${MAIL_HOST}
+      # Keep this. Once accounts come from the app, it is the only admin login left.
+      STALWART_RECOVERY_ADMIN: admin:${MAIL_ADMIN_PASSWORD}
     ports:
       - "127.0.0.1:8080:8080"
       # Open these on a host with a public IP when you want real mail delivery:
@@ -32,6 +38,18 @@ services:
       PROXY_HTTP_ADDR: 0.0.0.0:9200
       IDM_CREATE_DEMO_USERS: "false"
       IDM_ADMIN_PASSWORD: ${FILES_ADMIN_PASSWORD}
+      # Sign-in comes from the app, so OpenCloud's own identity provider stays off.
+      # An account is created the first time the app presents a user's token.
+      OC_EXCLUDE_RUN_SERVICES: idp
+      OC_OIDC_ISSUER: https://${APP_HOST}/api/auth
+      PROXY_OIDC_REWRITE_WELLKNOWN: "true"
+      PROXY_OIDC_ACCESS_TOKEN_VERIFY_METHOD: jwt
+      # Only tokens the app made out to this server count. Without this line, a token for another backend would too.
+      PROXY_OIDC_AUDIENCES: https://${FILES_HOST}
+      PROXY_USER_OIDC_CLAIM: preferred_username
+      PROXY_USER_CS3_CLAIM: username
+      PROXY_AUTOPROVISION_ACCOUNTS: "true"
+      PROXY_ROLE_ASSIGNMENT_DRIVER: default
     ports:
       - "127.0.0.1:9200:9200"
     volumes:
@@ -39,17 +57,21 @@ services:
       - files-data:/var/lib/opencloud
 
   chat:
-    # Tuwunel: a Matrix server. The server name cannot be changed later.
+    # Tuwunel: a Matrix server. The server name cannot be changed later. It is the
+    # app's hostname, so names read @handle:workspace.example.com, and the app
+    # tells Matrix clients that the server itself is at CHAT_HOST.
     image: ghcr.io/matrix-construct/tuwunel:latest
     restart: unless-stopped
     environment:
-      TUWUNEL_SERVER_NAME: ${CHAT_HOST}
+      TUWUNEL_SERVER_NAME: ${APP_HOST}
       TUWUNEL_DATABASE_PATH: /var/lib/tuwunel/db
       TUWUNEL_ADDRESS: 0.0.0.0
       TUWUNEL_PORT: "8008"
-      TUWUNEL_ALLOW_REGISTRATION: "true"
-      TUWUNEL_REGISTRATION_TOKEN: ${CHAT_REGISTRATION_TOKEN}
       TUWUNEL_ALLOW_FEDERATION: "false"
+      # Accounts are created by a login token the app signs, so open registration is off.
+      TUWUNEL_ALLOW_REGISTRATION: "false"
+      TUWUNEL_JWT__ENABLE: "true"
+      TUWUNEL_JWT__KEY: ${CHAT_JWT_SECRET}
     ports:
       - "127.0.0.1:8008:8008"
     volumes:
@@ -65,6 +87,12 @@ services:
       VIKUNJA_DATABASE_PATH: /db/vikunja.db
       VIKUNJA_SERVICE_JWTSECRET: ${TASKS_JWT_SECRET}
       VIKUNJA_SERVICE_ENABLEREGISTRATION: "false"
+      # The app is Vikunja's OpenID provider. An account is created on first sign-in.
+      VIKUNJA_AUTH_OPENID_ENABLED: "true"
+      VIKUNJA_AUTH_OPENID_PROVIDERS_WORKSPACE_NAME: Workspace
+      VIKUNJA_AUTH_OPENID_PROVIDERS_WORKSPACE_AUTHURL: https://${APP_HOST}/api/auth
+      VIKUNJA_AUTH_OPENID_PROVIDERS_WORKSPACE_CLIENTID: workspace-tasks
+      VIKUNJA_AUTH_OPENID_PROVIDERS_WORKSPACE_CLIENTSECRET: ${TASKS_OIDC_CLIENT_SECRET}
     ports:
       - "127.0.0.1:3456:3456"
     volumes:

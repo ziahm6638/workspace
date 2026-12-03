@@ -36,15 +36,18 @@ interface Credential {
 class BrokerError extends Error {}
 const b64 = (data: Buffer | string) => Buffer.from(data).toString("base64url");
 const timeout = () => AbortSignal.timeout(8000);
-const authBase = `${publicUrl}/api/auth`;
 
 /** Runs this server's own authorize endpoint as the user and returns the authorization code. */
 async function authorize(headers: Headers, params: Record<string, string>): Promise<string> {
   const state = b64(randomBytes(16));
-  const query = new URLSearchParams({ response_type: "code", prompt: "none", state, ...params });
-  const res = await auth.handler(
-    new Request(`${authBase}/oauth2/authorize?${query}`, { headers: { cookie: headers.get("cookie") ?? "" } }),
-  );
+  // Called as a function, not over HTTP: the request limits meant for outside callers do not apply.
+  const res = await auth.api.oauth2Authorize({
+    method: "GET",
+    query: { response_type: "code", prompt: "none", state, ...params },
+    body: {},
+    headers: new Headers({ cookie: headers.get("cookie") ?? "" }),
+    asResponse: true,
+  });
   const location = res.headers.get("location");
   const back = location ? new URL(location, publicUrl) : null;
   const code = back?.searchParams.get("code");
@@ -65,13 +68,18 @@ async function accessToken(headers: Headers, resource: string, scope: string): P
     code_challenge: b64(createHash("sha256").update(verifier).digest()),
     code_challenge_method: "S256",
   });
-  const res = await auth.handler(
-    new Request(`${authBase}/oauth2/token`, {
-      method: "POST",
-      headers: { authorization: `Basic ${btoa(`${brokerClient.id}:${brokerClient.secret}`)}` },
-      body: new URLSearchParams({ grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: brokerClient.redirectUri, resource }),
-    }),
-  );
+  const res = await auth.api.oauth2Token({
+    body: {
+      grant_type: "authorization_code",
+      code,
+      code_verifier: verifier,
+      redirect_uri: brokerClient.redirectUri,
+      client_id: brokerClient.id,
+      client_secret: brokerClient.secret,
+      resource,
+    } as never,
+    asResponse: true,
+  });
   const body = (await res.json().catch(() => null)) as { access_token?: string; expires_in?: number; error_description?: string } | null;
   if (!res.ok || !body?.access_token) throw new BrokerError(body?.error_description ?? `The app issued no token (HTTP ${res.status}).`);
   return { token: body.access_token, expiresAt: Date.now() + (body.expires_in ?? 3600) * 1000 };

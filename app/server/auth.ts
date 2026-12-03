@@ -142,10 +142,21 @@ await runMigrations();
 db.run("CREATE UNIQUE INDEX IF NOT EXISTS user_single_owner ON user (role) WHERE role = 'owner'");
 db.run("CREATE UNIQUE INDEX IF NOT EXISTS user_handle ON user (handle)");
 
+// Make the token-signing key now. Left to the first sign-in, several requests at once
+// each make one, and a backend that read the key list before then refuses the tokens.
+if (!db.query("SELECT 1 FROM jwks").get()) await auth.api.signJWT({ body: { payload: {} } });
+
 // The OAuth clients are fixed and owned by this server, so they are written at
 // startup instead of being registered by a person.
 const { adapter } = await auth.$context;
-async function seedClient(clientId: string, clientSecret: string, redirectUri: string, pkce: boolean, audiences: string[]) {
+async function seedClient(
+  clientId: string,
+  clientSecret: string,
+  redirectUri: string,
+  /** The broker proves itself with PKCE and sends its secret in the form. Vikunja does neither. */
+  own: boolean,
+  audiences: string[],
+) {
   const now = new Date();
   const data = {
     clientSecret: await sha256(clientSecret),
@@ -153,8 +164,8 @@ async function seedClient(clientId: string, clientSecret: string, redirectUri: s
     redirectUris: [redirectUri],
     scopes: ["openid", "profile", "email", ...MAIL_SCOPES],
     skipConsent: true,
-    requirePKCE: pkce,
-    tokenEndpointAuthMethod: "client_secret_basic",
+    requirePKCE: own,
+    tokenEndpointAuthMethod: own ? "client_secret_post" : "client_secret_basic",
     grantTypes: ["authorization_code"],
     responseTypes: ["code"],
     applicationType: "web",

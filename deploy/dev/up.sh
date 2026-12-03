@@ -52,8 +52,10 @@ if ! stalwart '["x:Directory/query",{},"c1"]' | grep -q '"ids":\["'; then
     "issuerUrl":"http://app.localhost:3000/api/auth","claimUsername":"preferred_username",
     "usernameDomain":"workspace.localhost","claimName":"name",
     "acceptedAudiences":{"http://mail.localhost:8080":true}}}},"c1"],
-    ["x:Authentication/set",{"update":{"singleton":{"directoryId":"#app"}}},"c2"]'
-  echo
+    ["x:Authentication/set",{"update":{"singleton":{"directoryId":"#app"}}},"c2"]' > /dev/null
+  # The change only takes hold reliably after a restart.
+  docker compose restart mail
+  wait_for "$MAIL/healthz/live"
 fi
 
 wait_for http://files.localhost:9200/.well-known/openid-configuration

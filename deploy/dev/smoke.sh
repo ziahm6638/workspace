@@ -16,10 +16,17 @@ echo "ok  no session: HTTP 401"
 # sign_up <letter>: makes an account with a random handle and keeps its session cookie.
 sign_up() {
   handle="$1$(openssl rand -hex 3)"
-  curl -fsS -o /dev/null -c "$work/$1.jar" "$APP/api/auth/sign-up/email" \
-    -H 'content-type: application/json' -H "origin: $APP" \
-    -d "{\"name\":\"Test $1\",\"handle\":\"$handle\",\"email\":\"$handle@example.com\",\"password\":\"$(openssl rand -hex 12)\"}" \
-    || fail "could not create account $handle"
+  tries=0
+  while :; do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -c "$work/$1.jar" "$APP/api/auth/sign-up/email" \
+      -H 'content-type: application/json' -H "origin: $APP" \
+      -d "{\"name\":\"Test $1\",\"handle\":\"$handle\",\"email\":\"$handle@example.com\",\"password\":\"$(openssl rand -hex 12)\"}")
+    [ "$code" = 200 ] && break
+    # The app allows only a few sign-ups in a row. Wait out the limit when run twice quickly.
+    tries=$((tries + 1))
+    [ "$code" = 429 ] && [ "$tries" -lt 6 ] || fail "could not create account $handle (HTTP $code)"
+    sleep 5
+  done
   echo "$handle"
 }
 # identities <letter>: one line per backend, "id identity cached".
