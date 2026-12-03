@@ -47,6 +47,17 @@ export const chatJwtSecret = shared("CHAT_JWT_SECRET", backendUrl("chat") !== nu
 /** The OpenID client secret Vikunja presents to this app. Vikunja holds the same value. */
 export const tasksOidcSecret = shared("TASKS_OIDC_CLIENT_SECRET", backendUrl("tasks") !== null);
 
+/**
+ * The LiveKit server Meet runs on, or null when it is not set up. Browsers connect
+ * to `url` (ws:// or wss://); the key and secret sign access tokens and never leave this process.
+ */
+export const livekit = (() => {
+  const address = url(env.LIVEKIT_URL);
+  const key = env.LIVEKIT_API_KEY?.trim();
+  const keySecret = env.LIVEKIT_API_SECRET?.trim();
+  return address && key && keySecret ? { url: address, key, secret: keySecret } : null;
+})();
+
 mkdirSync(dataDir, { recursive: true });
 
 // Production must be given a secret. Outside production one is generated once
