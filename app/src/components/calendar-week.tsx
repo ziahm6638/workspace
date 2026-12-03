@@ -1,5 +1,11 @@
 "use client";
 
+// Edited from the devl "Calendar Week" screen. It no longer carries sample data
+// or keeps the events itself: the page passes calendars and events in and is told
+// about every change, so they can be saved on the server. Also added here: a
+// month view slot, the real clock and time zone, read-only events, and a place
+// for extra sidebar controls. The look and the drag behaviour are unchanged.
+
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
   CalendarDaysIcon,
@@ -10,14 +16,16 @@ import {
   ClockIcon,
   MapPinIcon,
   PlusIcon,
+  RepeatIcon,
+  TextIcon,
   Trash2Icon,
   UsersIcon,
-  VideoIcon,
   XIcon,
 } from "lucide-react";
 import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   type RefObject,
   useEffect,
   useLayoutEffect,
@@ -28,6 +36,7 @@ import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
+import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 export type CalendarTone = "teal" | "violet" | "sky" | "amber" | "rose";
@@ -37,28 +46,60 @@ export interface CalendarSource {
   name: string;
   tone: CalendarTone;
   visible?: boolean;
+  /** False for a calendar the user may only read. */
+  writable?: boolean;
 }
 
 export interface CalendarEvent {
   id: string;
   title: string;
   calendar: string;
+  /** Local day, YYYY-MM-DD. */
   date: string;
+  /** Minutes from midnight. */
   start: number;
   end: number;
   allDay?: boolean;
   days?: number;
   location?: string;
-  video?: boolean;
+  note?: string;
   people?: string[];
+  repeats?: boolean;
+  /** Cannot be dragged or edited in place, such as an invitation or an event on a read-only calendar. */
+  locked?: boolean;
+  /** Cannot be deleted either. */
+  readOnly?: boolean;
 }
 
+export type CalendarView = "day" | "week" | "month";
+
 export interface CalendarWeekProps {
-  calendars?: CalendarSource[];
-  events?: CalendarEvent[];
-  now?: string;
+  calendars: CalendarSource[];
+  /** Keep this array the same between renders unless the events changed. */
+  events: CalendarEvent[];
+  view: CalendarView;
+  onView: (view: CalendarView) => void;
+  focusDay: string;
+  onFocusDay: (day: string) => void;
+  loading?: boolean;
+  /** Shown in place of the time grid in the month view. */
+  monthView?: ReactNode;
+  /** Shown under the calendar list. */
+  sidebarExtra?: ReactNode;
+  /** A message to show at the bottom. A new `key` shows it again. */
+  notice?: { key: number; text: string; undo?: () => void } | null;
+  onToggleCalendar: (id: string, visible: boolean) => void;
+  /** Saves a new event drawn on the grid. Resolves to false when it could not be saved. */
+  onCreate: (draft: CalendarEvent) => Promise<boolean>;
+  /** An event was moved or resized. `before` is where it was. */
+  onChange: (ev: CalendarEvent, before: { date: string; start: number; end: number }) => void;
+  onDelete: (ev: CalendarEvent) => void;
+  /** Open the full editor. `draft` is true for an event that is not saved yet. */
+  onOpen: (ev: CalendarEvent, draft: boolean) => void;
   className?: string;
 }
+
+export const isDraft = (id: string) => id.startsWith("new-");
 
 const toneDot: Record<CalendarTone, string> = {
   teal: "bg-teal-500",
@@ -130,7 +171,7 @@ function isoWeek(date: string) {
 function diffDays(a: string, b: string) {
   return Math.round((parse(a).getTime() - parse(b).getTime()) / 86400000);
 }
-function fmtTime(min: number, withPeriod = true) {
+export function fmtTime(min: number, withPeriod = true) {
   const h = Math.floor(min / 60) % 24;
   const m = min % 60;
   const h12 = ((h + 11) % 12) + 1;
@@ -147,60 +188,6 @@ function fmtDuration(min: number) {
   return h ? `${h}h${m ? ` ${m}m` : ""}` : `${m}m`;
 }
 const snap = (min: number) => Math.round(min / SNAP) * SNAP;
-
-const defaultCalendars: CalendarSource[] = [
-  { id: "me", name: "Maya Okafor", tone: "teal", visible: true },
-  { id: "team", name: "Team", tone: "violet", visible: true },
-  { id: "product", name: "Product reviews", tone: "sky", visible: true },
-  { id: "launches", name: "Launches", tone: "amber", visible: true },
-  { id: "holidays", name: "Holidays", tone: "rose", visible: true },
-];
-
-function buildEvents(): CalendarEvent[] {
-  const wk = "2026-10-19";
-  const d = (n: number) => addDays(wk, n);
-  const t = (h: number, m = 0) => h * 60 + m;
-  const standups: CalendarEvent[] = [];
-  for (let w = -1; w <= 1; w++) {
-    for (let i = 0; i < 5; i++) {
-      standups.push({
-        id: `standup-${w}-${i}`,
-        title: "Standup",
-        calendar: "team",
-        date: addDays(wk, w * 7 + i),
-        start: t(9),
-        end: t(9, 30),
-        video: true,
-      });
-    }
-  }
-  return [
-    ...standups,
-    { id: "e1", title: "Pricing model review", calendar: "me", date: d(0), start: t(11), end: t(12), location: "Room Atlas", people: ["Jonas Weber", "Priya Raman"] },
-    { id: "e2", title: "Onboarding v3 working session", calendar: "product", date: d(0), start: t(14), end: t(15, 30), video: true, people: ["Priya Raman", "Leo Marchetti"] },
-    { id: "e3", title: "1:1 Jonas", calendar: "me", date: d(0), start: t(16), end: t(16, 30), video: true, people: ["Jonas Weber"] },
-    { id: "e4", title: "Research readout", calendar: "team", date: d(1), start: t(10), end: t(11), location: "Big room", people: ["Ana Sousa"] },
-    { id: "e5", title: "Lunch with Ellie", calendar: "me", date: d(1), start: t(12, 30), end: t(13, 30), location: "Canal Café" },
-    { id: "e6", title: "Interview: Staff Engineer", calendar: "me", date: d(1), start: t(15), end: t(16), video: true, people: ["Sam Whitfield"] },
-    { id: "e7", title: "Hiring sync", calendar: "team", date: d(1), start: t(15, 30), end: t(16, 15), people: ["Ana Sousa", "Sam Whitfield"] },
-    { id: "e8", title: "Incident review: webhooks", calendar: "team", date: d(2), start: t(13), end: t(14), video: true, people: ["Sam Whitfield"] },
-    { id: "e9", title: "Board prep", calendar: "me", date: d(2), start: t(16), end: t(17, 30), location: "Room Atlas" },
-    { id: "e10", title: "Q4 pricing decision", calendar: "me", date: d(3), start: t(10), end: t(10, 45), video: true, people: ["Jonas Weber", "Priya Raman"] },
-    { id: "e11", title: "Customer call: Fieldnote", calendar: "me", date: d(3), start: t(11, 30), end: t(12), video: true, people: ["Noor Haddad"] },
-    { id: "e12", title: "Design crit", calendar: "product", date: d(3), start: t(14), end: t(15), location: "Studio", people: ["Priya Raman", "Leo Marchetti", "Ana Sousa"] },
-    { id: "e13", title: "Release notes review", calendar: "launches", date: d(3), start: t(14, 30), end: t(15), people: ["Jonas Weber"] },
-    { id: "e14", title: "Climbing", calendar: "me", date: d(3), start: t(18), end: t(19, 30), location: "Boulder Hall" },
-    { id: "e15", title: "Focus: Q4 plan", calendar: "me", date: d(4), start: t(10), end: t(12) },
-    { id: "e16", title: "Starter pricing goes live", calendar: "launches", date: d(4), start: t(15), end: t(15, 30) },
-    { id: "e17", title: "Team drinks", calendar: "team", date: d(4), start: t(17), end: t(18, 30), location: "The Lantern" },
-    { id: "e18", title: "Run club", calendar: "me", date: d(5), start: t(9), end: t(10) },
-    { id: "a1", title: "Leo out", calendar: "team", date: d(3), start: 0, end: 0, allDay: true, days: 2 },
-    { id: "a2", title: "Clocks go back", calendar: "holidays", date: d(6), start: 0, end: 0, allDay: true },
-    { id: "n1", title: "Roadmap sync", calendar: "product", date: addDays(wk, 7), start: t(11), end: t(12), video: true },
-    { id: "n2", title: "Lisbon offsite", calendar: "team", date: addDays(wk, 9), start: 0, end: 0, allDay: true, days: 2 },
-    { id: "p1", title: "Quarterly planning", calendar: "product", date: addDays(wk, -5), start: t(13), end: t(16) },
-  ];
-}
 
 interface Placed {
   ev: CalendarEvent;
@@ -307,24 +294,33 @@ type DragState = {
   anchorMin: number;
 };
 
-type ViewMode = "day" | "week";
-
 export function CalendarWeek({
-  calendars: initialCalendars = defaultCalendars,
-  events: initialEvents,
-  now = "2026-10-22T10:40",
+  calendars,
+  events: given,
+  view,
+  onView,
+  focusDay,
+  onFocusDay,
+  loading = false,
+  monthView,
+  sidebarExtra,
+  notice,
+  onToggleCalendar,
+  onCreate,
+  onChange,
+  onDelete,
+  onOpen,
   className,
 }: CalendarWeekProps) {
-  const today = now.slice(0, 10);
-  const [hh, mm] = now.slice(11, 16).split(":").map(Number);
-  const [nowMin, setNowMin] = useState(hh * 60 + mm);
-  const [calendars, setCalendars] = useState(initialCalendars);
-  const [events, setEvents] = useState<CalendarEvent[]>(() => initialEvents ?? buildEvents());
-  const [view, setView] = useState<ViewMode>("week");
-  const [focusDay, setFocusDay] = useState(today);
-  const [month, setMonth] = useState(today.slice(0, 8) + "01");
+  const [clock, setClock] = useState(() => new Date());
+  const today = fromDate(clock);
+  const nowMin = clock.getHours() * 60 + clock.getMinutes();
+  const zoneLabel = new Intl.DateTimeFormat("en", { timeZoneName: "short" }).formatToParts(clock).find((p) => p.type === "timeZoneName")?.value ?? "";
+  const [events, setEvents] = useState<CalendarEvent[]>(given);
+  const [month, setMonth] = useState(focusDay.slice(0, 8) + "01");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [narrow, setNarrow] = useState(false);
   const [docked, setDocked] = useState(true);
@@ -335,11 +331,32 @@ export function CalendarWeek({
   const titleRef = useRef<HTMLInputElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const [allDayAt, setAllDayAt] = useState({ left: 12, top: 112 });
+  const eventsRef = useRef(events);
+  eventsRef.current = events;
+  const pending = useRef<{ id: string; before: { date: string; start: number; end: number }; timer: number } | null>(null);
 
   useEffect(() => {
-    const id = window.setInterval(() => setNowMin((m) => Math.min(m + 1, 24 * 60 - 1)), 60000);
+    const id = window.setInterval(() => setClock(new Date()), 30000);
     return () => window.clearInterval(id);
   }, []);
+
+  // The page's events replace what is here, except an event still being drawn.
+  useEffect(() => {
+    setEvents((es) => [...given, ...es.filter((e) => isDraft(e.id))]);
+  }, [given]);
+
+  // A drawn event that is no longer being named was abandoned.
+  useEffect(() => {
+    if (!editing && !drag) setEvents((es) => (es.some((e) => isDraft(e.id)) ? es.filter((e) => !isDraft(e.id)) : es));
+  }, [editing, drag]);
+
+  useEffect(() => {
+    if (notice) setToast(notice);
+  }, [notice]);
+
+  useEffect(() => {
+    setMonth(focusDay.slice(0, 8) + "01");
+  }, [focusDay]);
 
   useEffect(() => {
     const el = rootRef.current;
@@ -352,9 +369,11 @@ export function CalendarWeek({
     return () => ro.disconnect();
   }, []);
 
+  const mode: CalendarView = view === "month" ? "month" : narrow ? "day" : view;
+
   useLayoutEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = 8 * HOUR - 12;
-  }, []);
+    if (mode !== "month" && scrollRef.current) scrollRef.current.scrollTop = 8 * HOUR - 12;
+  }, [mode === "month"]);
 
   useEffect(() => {
     if (!toast) return;
@@ -362,33 +381,57 @@ export function CalendarWeek({
     return () => window.clearTimeout(id);
   }, [toast]);
 
-  const mode: ViewMode = narrow ? "day" : view;
   const weekStart = startOfWeek(focusDay);
-  const days = mode === "week" ? Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)) : [focusDay];
+  const days = mode === "day" ? [focusDay] : Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const visibleCal = new Set(calendars.filter((c) => c.visible !== false).map((c) => c.id));
-  const calOf = (id: string) => calendars.find((c) => c.id === id) ?? calendars[0];
-  const shown = events.filter((e) => visibleCal.has(e.calendar));
+  const fallbackCal: CalendarSource = { id: "", name: "", tone: "teal" };
+  const calOf = (id: string) => calendars.find((c) => c.id === id) ?? calendars[0] ?? fallbackCal;
+  const writable = calendars.filter((c) => c.writable !== false);
+  const home = writable.find((c) => c.visible !== false) ?? writable[0];
+  const shown = events.filter((e) => visibleCal.has(e.calendar) || isDraft(e.id));
   const timed = shown.filter((e) => !e.allDay);
   const allDay = shown.filter((e) => e.allDay && diffDays(addDays(e.date, (e.days ?? 1) - 1), days[0]) >= 0 && diffDays(e.date, days[days.length - 1]) <= 0);
-  const busy = new Set(shown.map((e) => e.date));
+  const busy = new Set<string>();
+  for (const e of shown) for (let i = 0; i < (e.allDay ? (e.days ?? 1) : 1); i++) busy.add(addDays(e.date, i));
   const selected = events.find((e) => e.id === selectedId) ?? null;
 
   const patch = (id: string, p: Partial<CalendarEvent>) => setEvents((es) => es.map((e) => (e.id === id ? { ...e, ...p } : e)));
 
-  const goto = (d: string) => {
-    setFocusDay(d);
-    setMonth(d.slice(0, 8) + "01");
+  const goto = (d: string) => onFocusDay(d);
+  const step = (dir: number) => {
+    if (mode === "month") {
+      const d = toDate(focusDay);
+      goto(fromDate(new Date(d.getFullYear(), d.getMonth() + dir, 1)));
+    } else goto(addDays(focusDay, dir * (mode === "week" ? 7 : 1)));
   };
-  const step = (dir: number) => goto(addDays(focusDay, dir * (mode === "week" ? 7 : 1)));
 
   const header = () => {
     const a = parse(days[0]);
     const b = parse(days[days.length - 1]);
+    // A phone has room for three letters of the month beside the controls.
+    if (narrow) return { main: MONTHS[parse(focusDay).getUTCMonth()].slice(0, 3), sub: String(parse(focusDay).getUTCFullYear()) };
+    if (mode === "month") return { main: MONTHS[parse(focusDay).getUTCMonth()], sub: String(parse(focusDay).getUTCFullYear()) };
     if (mode === "day" && !narrow) return { main: `${MONTHS[a.getUTCMonth()]} ${a.getUTCDate()}`, sub: DAY_NAMES[weekday(days[0])] };
     if (a.getUTCMonth() === b.getUTCMonth()) return { main: MONTHS[a.getUTCMonth()], sub: String(a.getUTCFullYear()) };
     return { main: `${MONTHS[a.getUTCMonth()].slice(0, 3)} – ${MONTHS[b.getUTCMonth()].slice(0, 3)}`, sub: String(b.getUTCFullYear()) };
   };
   const head = header();
+
+  // Arrow keys move an event in small steps. Tell the page once they stop.
+  const flushPending = () => {
+    const p = pending.current;
+    if (!p) return;
+    window.clearTimeout(p.timer);
+    pending.current = null;
+    const now = eventsRef.current.find((x) => x.id === p.id);
+    if (now && (now.date !== p.before.date || now.start !== p.before.start || now.end !== p.before.end)) onChange(now, p.before);
+  };
+  const queueChange = (ev: CalendarEvent) => {
+    if (pending.current && pending.current.id !== ev.id) flushPending();
+    const before = pending.current?.before ?? { date: ev.date, start: ev.start, end: ev.end };
+    if (pending.current) window.clearTimeout(pending.current.timer);
+    pending.current = { id: ev.id, before, timer: window.setTimeout(flushPending, 700) };
+  };
 
   const columnWidth = () => (gridRef.current ? gridRef.current.getBoundingClientRect().width / days.length : 1);
 
@@ -401,16 +444,22 @@ export function CalendarWeek({
   const beginDrag = (e: ReactPointerEvent, ev: CalendarEvent, m: "move" | "resize") => {
     if (e.button !== 0) return;
     e.stopPropagation();
+    if (ev.locked) {
+      setSelectedId(ev.id);
+      setEditing(null);
+      return;
+    }
+    flushPending();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     setDrag({ id: ev.id, mode: m, x: e.clientX, y: e.clientY, start: ev.start, end: ev.end, date: ev.date, moved: false, anchorMin: 0 });
   };
 
   const beginCreate = (e: ReactPointerEvent, date: string) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !home) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const at = Math.floor(minuteAt(e.clientY) / SNAP) * SNAP;
-    const ev: CalendarEvent = { id: `new-${Date.now()}`, title: "", calendar: calendars[0]?.id ?? "me", date, start: at, end: at + 30 };
-    setEvents((es) => [...es, ev]);
+    const ev: CalendarEvent = { id: `new-${Date.now()}`, title: "", calendar: home.id, date, start: at, end: at + 30 };
+    setEvents((es) => [...es.filter((x) => !isDraft(x.id)), ev]);
     setSelectedId(null);
     setEditing(null);
     setDrag({ id: ev.id, mode: "create", x: e.clientX, y: e.clientY, start: at, end: at + 30, date, moved: false, anchorMin: at });
@@ -459,11 +508,15 @@ export function CalendarWeek({
     const ev = events.find((x) => x.id === d.id);
     if (ev && (ev.start !== d.start || ev.end !== d.end || ev.date !== d.date)) {
       setSelectedId(d.id);
+      if (isDraft(ev.id)) return;
+      const before = { start: d.start, end: d.end, date: d.date };
+      onChange(ev, before);
       setToast({
         key: Date.now(),
         text: `${ev.title || "Event"} → ${DOW[weekday(ev.date)]} ${fmtRange(ev.start, ev.end)}`,
         undo: () => {
-          patch(d.id, { start: d.start, end: d.end, date: d.date });
+          patch(d.id, before);
+          onChange({ ...ev, ...before }, { start: ev.start, end: ev.end, date: ev.date });
           setToast(null);
           rootRef.current?.focus({ preventScroll: true });
         },
@@ -474,38 +527,49 @@ export function CalendarWeek({
   const remove = (id: string) => {
     const ev = events.find((e) => e.id === id);
     if (!ev) return;
-    setEvents((es) => es.filter((e) => e.id !== id));
     setSelectedId(null);
     setEditing(null);
-    if (ev.title) {
-      setToast({
-        key: Date.now(),
-        text: `Deleted “${ev.title}”`,
-        undo: () => {
-          setEvents((es) => [...es, ev]);
-          setToast(null);
-          rootRef.current?.focus({ preventScroll: true });
-        },
-      });
+    if (!isDraft(id) && !ev.readOnly) {
+      flushPending();
+      onDelete(ev);
     }
     rootRef.current?.focus({ preventScroll: true });
   };
 
   const closeEditor = () => {
-    if (editing) {
-      const ev = events.find((e) => e.id === editing);
-      if (ev && !ev.title.trim()) setEvents((es) => es.filter((e) => e.id !== editing));
-    }
+    setEditing(null);
+    setSelectedId(null);
+    rootRef.current?.focus({ preventScroll: true });
+  };
+
+  const open = (ev: CalendarEvent) => {
+    flushPending();
+    setSelectedId(null);
+    setEditing(null);
+    onOpen(ev, isDraft(ev.id));
+  };
+
+  const saveDraft = async (ev: CalendarEvent) => {
+    if (saving) return;
+    setSaving(true);
+    const ok = await onCreate({ ...ev, title: ev.title.trim() });
+    setSaving(false);
+    if (!ok) return;
     setEditing(null);
     setSelectedId(null);
     rootRef.current?.focus({ preventScroll: true });
   };
 
   const newEventNow = () => {
-    const date = mode === "day" ? focusDay : days.includes(today) ? today : days[0];
-    const start = Math.ceil((date === today ? nowMin : 9 * 60) / 30) * 30;
-    const ev: CalendarEvent = { id: `new-${Date.now()}`, title: "", calendar: calendars[0]?.id ?? "me", date, start, end: start + 30 };
-    setEvents((es) => [...es, ev]);
+    if (!home) return;
+    const date = mode !== "week" ? focusDay : days.includes(today) ? today : days[0];
+    const start = Math.min(23 * 60, Math.ceil((date === today ? nowMin : 9 * 60) / 30) * 30);
+    const ev: CalendarEvent = { id: `new-${Date.now()}`, title: "", calendar: home.id, date, start, end: start + 30 };
+    if (mode === "month") {
+      onOpen(ev, true);
+      return;
+    }
+    setEvents((es) => [...es.filter((x) => !isDraft(x.id)), ev]);
     setSelectedId(ev.id);
     setEditing(ev.id);
     if (scrollRef.current) scrollRef.current.scrollTop = Math.max(0, start * PX - 120);
@@ -520,11 +584,12 @@ export function CalendarWeek({
       if (editing || selectedId) closeEditor();
       return;
     }
-    if (selected && !selected.allDay) {
+    if (selected && !selected.allDay && !selected.locked && !isDraft(selected.id) && mode !== "month") {
       const len = selected.end - selected.start;
       if (e.key === "ArrowUp" || e.key === "ArrowDown") {
         e.preventDefault();
         const d = e.key === "ArrowUp" ? -SNAP : SNAP;
+        queueChange(selected);
         if (e.shiftKey) patch(selected.id, { end: Math.max(selected.start + SNAP, Math.min(1440, selected.end + d)) });
         else {
           const start = Math.max(0, Math.min(1440 - len, selected.start + d));
@@ -535,6 +600,7 @@ export function CalendarWeek({
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();
         const date = addDays(selected.date, e.key === "ArrowLeft" ? -1 : 1);
+        queueChange(selected);
         patch(selected.id, { date });
         if (!days.includes(date)) goto(date);
         return;
@@ -546,8 +612,7 @@ export function CalendarWeek({
       }
       if (e.key === "Enter") {
         e.preventDefault();
-        setEditing(selected.id);
-        requestAnimationFrame(() => titleRef.current?.focus());
+        open(selected);
         return;
       }
     }
@@ -555,8 +620,9 @@ export function CalendarWeek({
     if (e.key === "ArrowLeft" || k === "k") step(-1);
     else if (e.key === "ArrowRight" || k === "j") step(1);
     else if (k === "t") goto(today);
-    else if (k === "d") setView("day");
-    else if (k === "w") setView("week");
+    else if (k === "d") onView("day");
+    else if (k === "w") onView("week");
+    else if (k === "m") onView("month");
     else if (k === "n" || k === "c") {
       e.preventDefault();
       newEventNow();
@@ -576,10 +642,7 @@ export function CalendarWeek({
         busy={busy}
         month={month}
         onMonth={setMonth}
-        onPick={(d) => {
-          setFocusDay(d);
-          if (mode === "day" || narrow) setView("day");
-        }}
+        onPick={(d) => goto(d)}
         selected={focusDay}
         today={today}
         weekStart={weekStart}
@@ -595,7 +658,7 @@ export function CalendarWeek({
                 <button
                   aria-pressed={on}
                   className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg px-1.5 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() => setCalendars((cs) => cs.map((x) => (x.id === c.id ? { ...x, visible: !on } : x)))}
+                  onClick={() => onToggleCalendar(c.id, !on)}
                   type="button"
                 >
                   <span
@@ -612,6 +675,7 @@ export function CalendarWeek({
             );
           })}
         </ul>
+        {sidebarExtra && <div className="mt-2 flex flex-col gap-0.5">{sidebarExtra}</div>}
       </div>
       <div className="mt-auto hidden flex-col gap-1.5 text-muted-foreground text-xs @4xl:flex">
         <div className="flex items-center gap-1.5">
@@ -659,17 +723,18 @@ export function CalendarWeek({
               <h2 className="flex h-9 items-center gap-1.5">
                 <span className="font-heading font-semibold text-lg tracking-tight">{head.main}</span>
                 <span className="text-lg text-muted-foreground tabular-nums">{head.sub}</span>
+                {loading && <Spinner className="ms-1 size-4 text-muted-foreground" />}
               </h2>
             ) : (
             <Popover>
-              <PopoverTrigger className="-ms-1.5 flex h-9 cursor-pointer items-center gap-1.5 rounded-lg px-1.5 outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-accent">
-                <span className="font-heading font-semibold text-lg tracking-tight">{head.main}</span>
-                <span className="text-lg text-muted-foreground tabular-nums">{head.sub}</span>
-                <ChevronDownIcon className="size-4 text-muted-foreground" />
+              <PopoverTrigger aria-label="Pick a date and calendars" className="-ms-1.5 flex h-9 min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-1.5 outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-accent">
+                <span className="truncate font-heading font-semibold text-lg tracking-tight">{head.main}</span>
+                <span className="hidden text-lg text-muted-foreground tabular-nums @lg:inline">{head.sub}</span>
+                {loading ? <Spinner className="size-4 text-muted-foreground" /> : <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground" />}
               </PopoverTrigger>
               <PopoverPopup align="start" className="w-72">
                 <div className="p-1">
-                  <MiniMonth busy={busy} month={month} onMonth={setMonth} onPick={(d) => setFocusDay(d)} selected={focusDay} today={today} weekStart={weekStart} wholeWeek={mode === "week"} />
+                  <MiniMonth busy={busy} month={month} onMonth={setMonth} onPick={(d) => goto(d)} selected={focusDay} today={today} weekStart={weekStart} wholeWeek={mode === "week"} />
                   <div className="mt-3 flex flex-wrap gap-1.5 border-t pt-3">
                     {calendars.map((c) => {
                       const on = c.visible !== false;
@@ -681,15 +746,16 @@ export function CalendarWeek({
                             on ? "bg-accent" : "text-muted-foreground",
                           )}
                           key={c.id}
-                          onClick={() => setCalendars((cs) => cs.map((x) => (x.id === c.id ? { ...x, visible: !on } : x)))}
+                          onClick={() => onToggleCalendar(c.id, !on)}
                           type="button"
                         >
-                          <span className={cn("size-2 rounded-full", on ? toneDot[c.tone] : "bg-muted-foreground/40")} />
-                          {c.name.split(" ")[0]}
+                          <span className={cn("size-2 shrink-0 rounded-full", on ? toneDot[c.tone] : "bg-muted-foreground/40")} />
+                          <span className="max-w-32 truncate">{c.name}</span>
                         </button>
                       );
                     })}
                   </div>
+                  {sidebarExtra && <div className="mt-2 flex flex-col gap-0.5 border-t pt-2">{sidebarExtra}</div>}
                 </div>
               </PopoverPopup>
             </Popover>
@@ -699,26 +765,26 @@ export function CalendarWeek({
                 Today
               </Button>
               <div className="flex">
-                <Button aria-label={mode === "week" ? "Previous week" : "Previous day"} onClick={() => step(-1)} size="icon-sm" variant="ghost">
+                <Button aria-label={mode === "month" ? "Previous month" : mode === "week" ? "Previous week" : "Previous day"} onClick={() => step(-1)} size="icon-sm" variant="ghost">
                   <ChevronLeftIcon />
                 </Button>
-                <Button aria-label={mode === "week" ? "Next week" : "Next day"} onClick={() => step(1)} size="icon-sm" variant="ghost">
+                <Button aria-label={mode === "month" ? "Next month" : mode === "week" ? "Next week" : "Next day"} onClick={() => step(1)} size="icon-sm" variant="ghost">
                   <ChevronRightIcon />
                 </Button>
               </div>
-              <div aria-label="View" className="hidden rounded-lg bg-muted p-0.5 @2xl:flex" role="group">
-                {(["day", "week"] as const).map((v) => (
+              <div aria-label="View" className="flex rounded-lg bg-muted p-0.5" role="group">
+                {(narrow ? (["day", "month"] as const) : (["day", "week", "month"] as const)).map((v) => (
                   <button
-                    aria-pressed={view === v}
+                    aria-pressed={mode === v}
                     className={cn(
-                      "relative h-7 cursor-pointer rounded-md px-2.5 font-medium text-xs capitalize outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      view === v ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+                      "relative h-7 cursor-pointer rounded-md px-2 font-medium text-xs capitalize outline-none focus-visible:ring-2 focus-visible:ring-ring @lg:px-2.5",
+                      mode === v ? "text-foreground" : "text-muted-foreground hover:text-foreground",
                     )}
                     key={v}
-                    onClick={() => setView(v)}
+                    onClick={() => onView(v)}
                     type="button"
                   >
-                    {view === v && (
+                    {mode === v && (
                       <motion.span
                         className="absolute inset-0 rounded-md bg-background shadow-xs/5 dark:bg-accent"
                         layoutId="cal-view"
@@ -727,7 +793,7 @@ export function CalendarWeek({
                     )}
                     <span className="relative flex items-center gap-1.5">
                       {v}
-                      <span className="text-[10px] text-muted-foreground uppercase">{v[0]}</span>
+                      <span className="hidden text-[10px] text-muted-foreground uppercase @2xl:inline">{v[0]}</span>
                     </span>
                   </button>
                 ))}
@@ -738,7 +804,9 @@ export function CalendarWeek({
             </div>
           </header>
 
-          {narrow && (
+          {mode === "month" && <div className="min-h-0 flex-1 overflow-y-auto">{monthView}</div>}
+
+          {mode !== "month" && narrow && (
             <div className="grid shrink-0 grid-cols-7 gap-1 border-b px-2 py-2">
               {Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)).map((d) => {
                 const on = d === focusDay;
@@ -749,7 +817,7 @@ export function CalendarWeek({
                     aria-pressed={on}
                     className="relative flex h-12 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     key={d}
-                    onClick={() => setFocusDay(d)}
+                    onClick={() => goto(d)}
                     type="button"
                   >
                     {on && (
@@ -770,12 +838,13 @@ export function CalendarWeek({
             </div>
           )}
 
+          {mode !== "month" && (
           <div className="flex shrink-0 overflow-y-hidden border-b [scrollbar-gutter:stable]">
             <div className="flex w-14 shrink-0 flex-col items-end pe-2 text-[10px] text-muted-foreground">
               {!narrow && (
                 <span className="flex h-11 flex-col items-end justify-center leading-tight">
                   <span className="font-medium text-foreground/80 tabular-nums">W{isoWeek(days[0])}</span>
-                  <span>CEST</span>
+                  <span>{zoneLabel}</span>
                 </span>
               )}
               <span className="flex h-8 items-center">All day</span>
@@ -790,8 +859,8 @@ export function CalendarWeek({
                         className="flex h-11 cursor-pointer items-center gap-1.5 border-s ps-2.5 text-left outline-none hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                         key={d}
                         onClick={() => {
-                          setFocusDay(d);
-                          setView("day");
+                          goto(d);
+                          onView("day");
                         }}
                         type="button"
                       >
@@ -840,6 +909,9 @@ export function CalendarWeek({
             </div>
           </div>
 
+          )}
+
+          {mode !== "month" && (
           <div className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden [scrollbar-width:thin]" ref={scrollRef}>
             <div className="relative flex" style={{ height: 24 * HOUR }}>
               <div aria-hidden className="relative w-14 shrink-0">
@@ -914,7 +986,8 @@ export function CalendarWeek({
                               animate={{ opacity: 1, scale: 1, y: ev.start * PX }}
                               aria-label={`${ev.title || "New event"}, ${fmtRange(ev.start, ev.end)}`}
                               className={cn(
-                                "group/ev @container absolute top-0 z-10 cursor-grab touch-none overflow-hidden rounded-md bg-clip-padding text-left outline-none before:absolute before:inset-y-1 before:left-1 before:w-0.5 before:rounded-full focus-visible:ring-2 focus-visible:ring-ring",
+                                "group/ev @container absolute top-0 z-10 touch-none overflow-hidden rounded-md bg-clip-padding text-left outline-none before:absolute before:inset-y-1 before:left-1 before:w-0.5 before:rounded-full focus-visible:ring-2 focus-visible:ring-ring",
+                                ev.locked ? "cursor-pointer" : "cursor-grab",
                                 isSel || isDrag ? toneSolid[cal.tone] : toneBlock[cal.tone],
                                 isDrag && "z-30 cursor-grabbing shadow-lg/20",
                                 faded && "[&>div]:opacity-70 before:opacity-60",
@@ -924,9 +997,7 @@ export function CalendarWeek({
                               initial={{ opacity: 0, scale: 0.96, y: ev.start * PX }}
                               key={ev.id}
                               onDoubleClick={() => {
-                                setSelectedId(ev.id);
-                                setEditing(ev.id);
-                                requestAnimationFrame(() => titleRef.current?.focus());
+                                if (!isDraft(ev.id)) open(ev);
                               }}
                               onKeyDown={(e) => {
                                 if (e.key === " ") {
@@ -965,13 +1036,15 @@ export function CalendarWeek({
                                   {fmtDuration(ev.end - ev.start)}
                                 </span>
                               )}
-                              <span
-                                aria-hidden
-                                className="absolute inset-x-0 bottom-0 h-2.5 cursor-ns-resize"
-                                onPointerDown={(e) => beginDrag(e, ev, "resize")}
-                              >
-                                <span className="absolute bottom-0.5 left-1/2 h-0.5 w-5 -translate-x-1/2 rounded-full bg-current opacity-0 transition-opacity group-hover/ev:opacity-40" />
-                              </span>
+                              {!ev.locked && (
+                                <span
+                                  aria-hidden
+                                  className="absolute inset-x-0 bottom-0 h-2.5 cursor-ns-resize"
+                                  onPointerDown={(e) => beginDrag(e, ev, "resize")}
+                                >
+                                  <span className="absolute bottom-0.5 left-1/2 h-0.5 w-5 -translate-x-1/2 rounded-full bg-current opacity-0 transition-opacity group-hover/ev:opacity-40" />
+                                </span>
+                              )}
                             </motion.div>
                           );
                         })}
@@ -983,7 +1056,8 @@ export function CalendarWeek({
                 <AnimatePresence>
                   {panel && !drag && panel.dayIndex >= 0 && !panel.ev.allDay && (
                     <EventCard
-                      calendars={calendars}
+                      calendars={writable}
+                      cal={panel.cal}
                       cols={days.length}
                       dayIndex={panel.dayIndex}
                       editing={editing === panel.ev.id}
@@ -992,17 +1066,10 @@ export function CalendarWeek({
                       onCalendar={(id) => patch(panel.ev.id, { calendar: id })}
                       onClose={closeEditor}
                       onDelete={() => remove(panel.ev.id)}
-                      onEdit={() => {
-                        setEditing(panel.ev.id);
-                        requestAnimationFrame(() => titleRef.current?.focus());
-                      }}
-                      onSave={() => {
-                        if (!panel.ev.title.trim()) patch(panel.ev.id, { title: "Busy" });
-                        setEditing(null);
-                        setToast({ key: Date.now(), text: `Saved for ${DOW[weekday(panel.ev.date)]} ${fmtRange(panel.ev.start, panel.ev.end)}` });
-                        rootRef.current?.focus({ preventScroll: true });
-                      }}
+                      onOpen={() => open(panel.ev)}
+                      onSave={() => saveDraft(panel.ev)}
                       onTitle={(title) => patch(panel.ev.id, { title })}
+                      saving={saving}
                       scrollRef={scrollRef}
                       titleRef={titleRef}
                     />
@@ -1011,9 +1078,10 @@ export function CalendarWeek({
               </div>
             </div>
           </div>
+          )}
 
           <AnimatePresence>
-            {selected?.allDay && (
+            {mode !== "month" && selected?.allDay && (
               <motion.div
                 animate={{ opacity: 1, scale: 1 }}
                 className="absolute z-40 w-64 origin-top-left rounded-xl border bg-popover p-3 shadow-lg/10"
@@ -1029,10 +1097,21 @@ export function CalendarWeek({
                     <div className="text-muted-foreground text-xs">
                       All day{selected.days && selected.days > 1 ? ` · ${selected.days} days` : ""} · {calOf(selected.calendar).name}
                     </div>
+                    {selected.location && <div className="mt-1 text-muted-foreground text-xs">{selected.location}</div>}
                   </div>
                   <Button aria-label="Close" onClick={closeEditor} size="icon-xs" variant="ghost">
                     <XIcon />
                   </Button>
+                </div>
+                <div className="mt-2 flex items-center gap-1.5 border-t pt-2">
+                  <Button onClick={() => open(selected)} size="xs" variant="outline">
+                    {selected.locked ? "Details" : "Edit"}
+                  </Button>
+                  {!selected.readOnly && (
+                    <Button aria-label="Delete event" className="ms-auto" onClick={() => remove(selected.id)} size="icon-xs" variant="ghost">
+                      <Trash2Icon />
+                    </Button>
+                  )}
                 </div>
               </motion.div>
             )}
@@ -1069,10 +1148,12 @@ export function CalendarWeek({
 
 function EventCard({
   ev,
+  cal,
   calendars,
   dayIndex,
   cols,
   editing,
+  saving,
   titleRef,
   scrollRef,
   onTitle,
@@ -1080,13 +1161,17 @@ function EventCard({
   onSave,
   onClose,
   onDelete,
-  onEdit,
+  onOpen,
 }: {
   ev: CalendarEvent;
+  cal: CalendarSource;
+  /** The calendars a new event can go in. */
   calendars: CalendarSource[];
   dayIndex: number;
   cols: number;
+  /** True for an event that was just drawn and has no name yet. */
   editing: boolean;
+  saving: boolean;
   titleRef: RefObject<HTMLInputElement | null>;
   scrollRef: RefObject<HTMLDivElement | null>;
   onTitle: (t: string) => void;
@@ -1094,9 +1179,8 @@ function EventCard({
   onSave: () => void;
   onClose: () => void;
   onDelete: () => void;
-  onEdit: () => void;
+  onOpen: () => void;
 }) {
-  const cal = calendars.find((c) => c.id === ev.calendar) ?? calendars[0];
   const cardRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const card = cardRef.current;
@@ -1127,7 +1211,7 @@ function EventCard({
       onPointerDown={(e) => e.stopPropagation()}
       ref={cardRef}
       role="dialog"
-      aria-label={editing ? "Edit event" : ev.title}
+      aria-label={editing ? "New event" : ev.title}
       style={style}
       transition={{ duration: 0.16, ease }}
     >
@@ -1147,9 +1231,7 @@ function EventCard({
             value={ev.title}
           />
         ) : (
-          <button className="min-w-0 flex-1 cursor-text text-left font-medium leading-5 outline-none" onClick={onEdit} type="button">
-            {ev.title}
-          </button>
+          <div className="min-w-0 flex-1 break-words font-medium leading-5">{ev.title || "Untitled"}</div>
         )}
         <Button aria-label="Close" className="-me-1 -mt-0.5" onClick={onClose} size="icon-xs" variant="ghost">
           <XIcon />
@@ -1163,70 +1245,82 @@ function EventCard({
           </span>
           <span className="ms-auto tabular-nums">{fmtDuration(ev.end - ev.start)}</span>
         </div>
-        {ev.location && (
+        {ev.repeats && (
           <div className="flex items-center gap-2">
-            <MapPinIcon className="size-3.5 shrink-0" />
-            {ev.location}
+            <RepeatIcon className="size-3.5 shrink-0" />
+            Repeats
           </div>
         )}
-        {ev.video && (
-          <div className="flex items-center gap-2">
-            <VideoIcon className="size-3.5 shrink-0" />
-            <span className="text-info-foreground">meet.kestrel.dev/{ev.id}</span>
+        {ev.location && (
+          <div className="flex items-start gap-2">
+            <MapPinIcon className="mt-px size-3.5 shrink-0" />
+            <span className="min-w-0 break-words">{ev.location}</span>
           </div>
         )}
         {ev.people?.length ? (
           <div className="flex items-start gap-2">
             <UsersIcon className="mt-px size-3.5 shrink-0" />
-            <span className="text-pretty">{ev.people.join(", ")}</span>
+            <span className="min-w-0 text-pretty break-words">{ev.people.join(", ")}</span>
           </div>
         ) : null}
+        {ev.note && (
+          <div className="flex items-start gap-2">
+            <TextIcon className="mt-px size-3.5 shrink-0" />
+            <span className="line-clamp-3 min-w-0 whitespace-pre-line break-words">{ev.note}</span>
+          </div>
+        )}
         <div className="flex items-center gap-2">
           <CalendarDaysIcon className="size-3.5 shrink-0" />
-          {editing ? (
-            <div className="flex flex-wrap gap-1">
-              {calendars
-                .filter((c) => c.id !== "holidays")
-                .map((c) => (
-                  <button
-                    aria-pressed={c.id === ev.calendar}
-                    className={cn(
-                      "flex h-6 cursor-pointer items-center gap-1 rounded-full border px-2 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-                      c.id === ev.calendar ? "border-foreground/20 bg-accent text-foreground" : "hover:text-foreground",
-                    )}
-                    key={c.id}
-                    onClick={() => onCalendar(c.id)}
-                    type="button"
-                  >
-                    <span className={cn("size-1.5 rounded-full", toneDot[c.tone])} />
-                    {c.name.split(" ")[0]}
-                  </button>
-                ))}
+          {editing && calendars.length > 1 ? (
+            <div className="flex min-w-0 flex-wrap gap-1">
+              {calendars.map((c) => (
+                <button
+                  aria-pressed={c.id === ev.calendar}
+                  className={cn(
+                    "flex h-6 min-w-0 cursor-pointer items-center gap-1 rounded-full border px-2 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+                    c.id === ev.calendar ? "border-foreground/20 bg-accent text-foreground" : "hover:text-foreground",
+                  )}
+                  key={c.id}
+                  onClick={() => onCalendar(c.id)}
+                  type="button"
+                >
+                  <span className={cn("size-1.5 shrink-0 rounded-full", toneDot[c.tone])} />
+                  <span className="max-w-28 truncate">{c.name}</span>
+                </button>
+              ))}
             </div>
           ) : (
-            cal.name
+            <span className="truncate">{cal.name}</span>
           )}
         </div>
       </div>
       <div className="flex items-center gap-1.5 border-t px-2 py-2">
         {editing ? (
           <>
-            <Button className="transition-[box-shadow,scale] duration-150 ease-out active:scale-[0.97]" onClick={onSave} size="xs">
+            <Button className="transition-[box-shadow,scale] duration-150 ease-out active:scale-[0.97]" loading={saving} onClick={onSave} size="xs">
               Save
             </Button>
-            <span className="text-muted-foreground text-xs">
-              <Kbd className="h-4 text-[10px]">↵</Kbd>
-            </span>
+            <Button onClick={onOpen} size="xs" variant="ghost">
+              More options
+            </Button>
           </>
         ) : (
-          <span className="flex items-center gap-1 ps-1 text-muted-foreground text-xs">
-            <Kbd className="h-4 text-[10px]">↑↓</Kbd> move
-            <Kbd className="ms-1 h-4 text-[10px]">⇧↑↓</Kbd> resize
-          </span>
+          <>
+            <Button onClick={onOpen} size="xs" variant="outline">
+              {ev.locked ? "Details" : "Edit"}
+            </Button>
+            {!ev.locked && (
+              <span className="hidden items-center gap-1 ps-1 text-muted-foreground text-xs @4xl:flex">
+                <Kbd className="h-4 text-[10px]">↑↓</Kbd> move
+              </span>
+            )}
+          </>
         )}
-        <Button aria-label="Delete event" className="ms-auto" onClick={onDelete} size="icon-xs" variant="ghost">
-          <Trash2Icon />
-        </Button>
+        {!ev.readOnly && (
+          <Button aria-label={editing ? "Discard" : "Delete event"} className="ms-auto" onClick={editing ? onClose : onDelete} size="icon-xs" variant="ghost">
+            <Trash2Icon />
+          </Button>
+        )}
       </div>
     </motion.div>
   );
