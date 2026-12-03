@@ -1,5 +1,5 @@
 // Settings: your profile, how you sign in, and for the owner and admins the people on this server.
-// Shown at /settings, with the tab in the address: /settings/security, /settings/people.
+// Shown at /settings, with the tab in the address: /settings/security, /settings/people, /settings/servers.
 
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -11,11 +11,13 @@ import { call, type Me } from "./api";
 import { People } from "./people";
 import { Profile } from "./profile";
 import { Security } from "./security";
+import { Servers } from "./servers";
 
 const tabs = [
   { id: "profile", label: "Profile" },
   { id: "security", label: "Security" },
   { id: "people", label: "People" },
+  { id: "servers", label: "Servers" },
 ] as const;
 type TabId = (typeof tabs)[number]["id"];
 
@@ -55,7 +57,8 @@ export default function Settings(_props: PageProps) {
     setTab(next);
   };
 
-  const shown = tabs.filter((t) => t.id !== "people" || me?.canSeePeople);
+  // People and Servers are for the owner and admins.
+  const shown = tabs.filter((t) => (t.id !== "people" && t.id !== "servers") || me?.canSeePeople);
   const current = shown.some((t) => t.id === tab) ? tab : "profile";
 
   return (
@@ -99,6 +102,7 @@ export default function Settings(_props: PageProps) {
         {me && current === "profile" && <Profile me={me} reload={reload} />}
         {me && current === "security" && <Security me={me} reload={reload} />}
         {me && current === "people" && <People me={me} />}
+        {me && current === "servers" && <Servers />}
       </div>
     </div>
   );
