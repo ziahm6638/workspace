@@ -1,7 +1,7 @@
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
-import { type BackendClient, mailFor } from "../backends.ts";
+import { type BackendClient, currentUser, mailFor } from "../backends.ts";
 import { devUiOrigin, mailDomain, publicUrl } from "../config.ts";
 
 // The mail feature's server routes, mounted at /api/mail by the list in ../index.ts.
@@ -217,6 +217,8 @@ routes.use(async (c, next) => {
   if (c.req.method !== "GET" && origin && origin !== new URL(publicUrl).origin && origin !== devUiOrigin) {
     return c.json({ error: "Not allowed from this page." }, 403);
   }
+  // Who is asking comes before what they sent, so nobody without a session learns anything from an error.
+  await currentUser(c);
   c.header("Cache-Control", "no-store");
   await next();
 });
@@ -243,7 +245,9 @@ routes.get("/mailboxes", async (c) => {
     const made = await jmap.call([["Mailbox/set", { create: { a: { name: "Archive", role: "archive", parentId: null } } }, "c"]]);
     if (made("c").created?.a) ({ list, state } = await load());
   }
-  jmap.session.roles = null;
+  const roles: Partial<Record<Role, string>> = {};
+  for (const box of list) if (ROLE_ORDER.includes(box.role)) roles[box.role as Role] ??= box.id;
+  jmap.session.roles = roles;
   const order = (box: J) => (ROLE_ORDER.includes(box.role) ? ROLE_ORDER.indexOf(box.role) : ROLE_ORDER.length);
   const mailboxes = list
     .map((box) => ({
