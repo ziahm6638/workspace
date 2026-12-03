@@ -1,4 +1,5 @@
-import { backends } from "./config.ts";
+import { backends, livekit } from "./config.ts";
+import { mailConfigured } from "./mailer.ts";
 
 export interface ServiceStatus {
   id: string;
@@ -31,6 +32,20 @@ async function check(backend: (typeof backends)[number]): Promise<ServiceStatus>
   }
 }
 
-export function checkServices(): Promise<ServiceStatus[]> {
-  return Promise.all(backends.map(check));
+/** LiveKit answers plain HTTP on the address browsers reach it at over WebSocket. */
+const meetings = { id: "meet", name: "LiveKit", job: "Meetings", url: livekit ? livekit.url.replace(/^ws/, "http") : null, probe: "/" };
+
+/** Outgoing email is a setting, not a server this app can ask, so it is only reported as set up or not. */
+const email: ServiceStatus = {
+  id: "email",
+  name: "Outgoing email",
+  job: "Invitations and password resets",
+  configured: mailConfigured,
+  up: mailConfigured,
+  version: null,
+  detail: mailConfigured ? "Set up" : "Not configured",
+};
+
+export async function checkServices(): Promise<ServiceStatus[]> {
+  return [...(await Promise.all([...backends, meetings].map(check))), email];
 }

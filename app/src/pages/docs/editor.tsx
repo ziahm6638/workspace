@@ -584,7 +584,7 @@ export function DocEditor(props: { id: string; user: PageProps["user"]; onBack: 
         if (cancelled) return;
         setDetail(doc);
         if (doc.trashedAt) return;
-        live = new LiveDoc(id);
+        live = new LiveDoc(id, props.user.handle);
         setSession(live);
       })
       .catch((e) => !cancelled && setFailed(e as Error));
@@ -689,6 +689,10 @@ export function DocEditor(props: { id: string; user: PageProps["user"]; onBack: 
             <MenuItem onClick={() => setPanel("history")}>
               <HistoryIcon />
               Version history
+            </MenuItem>
+            <MenuItem onClick={() => act(() => navigator.clipboard.writeText(`${location.origin}/docs/${id}`))}>
+              <LinkIcon />
+              Copy link
             </MenuItem>
             <MenuItem onClick={() => act(async () => props.onOpen((await api.duplicate(id)).id))}>
               <CopyIcon />

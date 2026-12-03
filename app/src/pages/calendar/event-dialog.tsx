@@ -1,5 +1,7 @@
-import { CalendarDaysIcon, ClockIcon, MapPinIcon, RepeatIcon, TextIcon, UsersIcon, XIcon } from "lucide-react";
+import { CalendarDaysIcon, ClockIcon, MapPinIcon, RepeatIcon, TextIcon, UsersIcon, VideoIcon, XIcon } from "lucide-react";
 import { type FormEvent, useState } from "react";
+import { LinkedText } from "@/components/linked-text";
+import { PeopleSuggest } from "@/components/people-suggest";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "@/components/ui/dialog";
@@ -119,17 +121,49 @@ export function EventDialog({
   const choices = calendars.filter((c) => c.canWrite && (!account || c.id.startsWith(`${account}.`)));
   const calendarName = calendars.find((c) => c.id === (event?.calendarId ?? form.calendarId))?.name ?? "";
 
-  const addGuest = () => {
-    const value = guest.trim().toLowerCase().replace(/^@/, "").replace(/[,;]$/, "");
-    if (!value) return;
+  const [checking, setChecking] = useState(false);
+  const addGuest = async (picked?: string) => {
+    const value = (picked ?? guest).trim().toLowerCase().replace(/^@/, "").replace(/[,;]$/, "");
+    if (!value || checking) return;
     if (!/^[a-z0-9][a-z0-9._-]*$/.test(value) && !/^[^\s@]+@[^\s@]+$/.test(value)) {
       setError("Enter a handle or an email address for the guest.");
       return;
     }
     const address = value.includes("@") ? value : `${value}@${mailDomain}`;
+    // A name on this server has to be someone's handle. A slip would invite nobody without saying so.
+    if (!picked && address.endsWith(`@${mailDomain}`) && !form.guests.includes(address)) {
+      const handle = address.split("@")[0]!;
+      setChecking(true);
+      const known = await fetch(`/api/home/people?handle=${encodeURIComponent(handle)}`)
+        .then((res) => (res.ok ? (res.json() as Promise<{ person: unknown }>) : null))
+        .catch(() => null);
+      setChecking(false);
+      if (known && !known.person) {
+        setError(`Nobody here has the handle ${handle}.`);
+        return;
+      }
+    }
     setError(null);
     setGuest("");
-    if (!form.guests.includes(address)) set({ guests: [...form.guests, address] });
+    setForm((f) => (f.guests.includes(address) ? f : { ...f, guests: [...f.guests, address] }));
+  };
+
+  // Makes a meeting room and puts its link where guests will see it.
+  const [meeting, setMeeting] = useState(false);
+  const hasMeeting = /\/join\/[\w-]{22}/.test(`${form.location} ${form.description}`);
+  const addMeeting = async () => {
+    setMeeting(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/meet", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: form.title.trim().slice(0, 120) || "Meeting" }) });
+      const made = (await res.json().catch(() => null)) as { code?: string; error?: string } | null;
+      if (!res.ok || !made?.code) throw new Error(made?.error ?? "The meeting could not be made.");
+      const link = `${location.origin}/join/${made.code}`;
+      setForm((f) => (f.location.trim() ? { ...f, description: `${f.description.trim() ? `${f.description.trim()}\n\n` : ""}Meeting link: ${link}` } : { ...f, location: link }));
+    } catch (err) {
+      setError((err as Error).message);
+    }
+    setMeeting(false);
   };
 
   const submit = async (e: FormEvent) => {
@@ -211,7 +245,11 @@ export function EventDialog({
                   : `${dayLabel(form.date, true)}, ${timeLabel(new Date(event.start))} to ${form.endDate !== form.date ? `${dayLabel(form.endDate)} ` : ""}${timeLabel(new Date(event.end))}`}
               </Row>
               {event.repeat && <Row icon={<RepeatIcon />}>{repeatLabel(event.repeat)}</Row>}
-              {event.location && <Row icon={<MapPinIcon />}>{event.location}</Row>}
+              {event.location && (
+                <Row icon={<MapPinIcon />}>
+                  <LinkedText text={event.location} />
+                </Row>
+              )}
               {event.people.length > 0 && (
                 <Row icon={<UsersIcon />}>
                   <ul className="flex flex-col gap-1">
@@ -226,7 +264,9 @@ export function EventDialog({
               )}
               {event.description && (
                 <Row icon={<TextIcon />}>
-                  <span className="whitespace-pre-line break-words">{event.description}</span>
+                  <span className="whitespace-pre-line break-words">
+                    <LinkedText text={event.description} />
+                  </span>
                 </Row>
               )}
               <Row icon={<CalendarDaysIcon />}>{calendarName}</Row>
@@ -389,7 +429,15 @@ export function EventDialog({
               )}
 
               <Field htmlFor="ev-location" label="Location">
-                <Input id="ev-location" maxLength={200} onChange={(e) => set({ location: e.target.value })} value={form.location} />
+                <div className="flex gap-2">
+                  <Input id="ev-location" maxLength={200} onChange={(e) => set({ location: e.target.value })} value={form.location} />
+                  {!hasMeeting && (
+                    <Button className="shrink-0" loading={meeting} onClick={addMeeting} type="button" variant="outline">
+                      <VideoIcon />
+                      Add meeting
+                    </Button>
+                  )}
+                </div>
               </Field>
 
               <Field
@@ -422,22 +470,28 @@ export function EventDialog({
                   </ul>
                 )}
                 <div className="flex gap-2">
-                  <Input
-                    autoCapitalize="none"
-                    autoComplete="off"
-                    disabled={seriesOnly}
-                    id="ev-guest"
-                    onChange={(e) => setGuest(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === ",") {
-                        e.preventDefault();
-                        addGuest();
-                      }
-                    }}
-                    placeholder="Handle or address"
-                    value={guest}
-                  />
-                  <Button disabled={seriesOnly || !guest.trim()} onClick={addGuest} type="button" variant="outline">
+                  <PeopleSuggest onPick={(person) => addGuest(person.email)} query={seriesOnly ? "" : guest}>
+                    {(bind) => (
+                      <Input
+                        {...bind}
+                        autoCapitalize="none"
+                        autoComplete="off"
+                        disabled={seriesOnly}
+                        id="ev-guest"
+                        onChange={(e) => setGuest(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (bind.onKeyDown(e)) return;
+                          if (e.key === "Enter" || e.key === ",") {
+                            e.preventDefault();
+                            addGuest();
+                          }
+                        }}
+                        placeholder="Handle or address"
+                        value={guest}
+                      />
+                    )}
+                  </PeopleSuggest>
+                  <Button disabled={seriesOnly || !guest.trim()} loading={checking} onClick={() => addGuest()} type="button" variant="outline">
                     Add
                   </Button>
                 </div>

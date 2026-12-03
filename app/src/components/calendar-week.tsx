@@ -171,9 +171,13 @@ function isoWeek(date: string) {
 function diffDays(a: string, b: string) {
   return Math.round((parse(a).getTime() - parse(b).getTime()) / 86400000);
 }
+// Whether this browser's language writes times with AM and PM, or on a 24-hour clock.
+const twelveHour = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12 !== false;
+
 export function fmtTime(min: number, withPeriod = true) {
   const h = Math.floor(min / 60) % 24;
   const m = min % 60;
+  if (!twelveHour) return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
   const h12 = ((h + 11) % 12) + 1;
   const period = h >= 12 ? "PM" : "AM";
   return `${h12}${m ? `:${String(m).padStart(2, "0")}` : ""}${withPeriod ? ` ${period}` : ""}`;

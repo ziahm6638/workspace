@@ -29,6 +29,8 @@ const features: Record<string, Hono> = {
   accounts: (await import("./routes/accounts.ts")).default,
   meet: (await import("./routes/meet.ts")).default,
   docs: (await import("./routes/docs.ts")).default,
+  search: (await import("./routes/search.ts")).default,
+  home: (await import("./routes/home.ts")).default,
 };
 
 app.use(secureHeaders());
@@ -110,7 +112,16 @@ app.use(
     onFound: (_path, c) => c.header("Cache-Control", "public, max-age=31536000, immutable"),
   }),
 );
-app.use("*", serveStatic({ root: dist }));
+app.use(
+  "*",
+  serveStatic({
+    root: dist,
+    // The page names its scripts by their content, so the page itself must be asked for again each time.
+    onFound: (path, c) => {
+      if (path.endsWith(".html")) c.header("Cache-Control", "no-cache");
+    },
+  }),
+);
 // Every other path is a page of the single-page app.
 app.get(
   "*",

@@ -3,7 +3,8 @@
 // on the socket.
 //
 // Edits are applied here first and sent after. While the socket is down they
-// simply stay here; on reconnect both sides exchange what the other lacks.
+// stay here, and in this browser's storage in case the tab closes; on reconnect
+// both sides exchange what the other lacks.
 
 import { LoroDoc, VersionVector } from "loro-crdt";
 import { CursorEphemeralStore } from "loro-prosemirror";
@@ -49,6 +50,44 @@ function frame(type: number, body: Uint8Array, seq?: number): Uint8Array<ArrayBu
   return out;
 }
 
+// ---- Edits kept across a closed tab ----
+//
+// Edits the server has not confirmed are also written to this browser's own
+// storage (IndexedDB), as the whole document. If the tab closes before they
+// are sent, the next time the same person opens the document here they are
+// read back in before connecting, and the usual exchange sends them on. The
+// copy is deleted as soon as the server has everything.
+
+const STORE = "unsent";
+let opening: Promise<IDBDatabase | null> | null = null;
+function storage(): Promise<IDBDatabase | null> {
+  opening ??= new Promise((resolve) => {
+    try {
+      const request = indexedDB.open("workspace-docs", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore(STORE);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+      request.onblocked = () => resolve(null);
+    } catch {
+      resolve(null); // private windows of some browsers have no storage
+    }
+  });
+  return opening;
+}
+async function stored(key: string, mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest): Promise<unknown> {
+  const db = await storage();
+  if (!db) return undefined;
+  return new Promise((resolve) => {
+    try {
+      const request = work(db.transaction(STORE, mode).objectStore(STORE));
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(undefined);
+    } catch {
+      resolve(undefined);
+    }
+  });
+}
+
 export class LiveDoc {
   readonly doc = new LoroDoc();
   readonly presence: CursorEphemeralStore;
@@ -64,14 +103,24 @@ export class LiveDoc {
   private listeners = new Set<() => void>();
   private stops: (() => void)[] = [];
   private closed = false;
+  /** Where unsent edits are kept in this browser: one entry per person and document. */
+  private key: string;
+  private kept = false;
+  private keeping: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(readonly id: string) {
+  constructor(
+    readonly id: string,
+    /** The handle of the person signed in, so one person's unsent edits are never read back for another. */
+    owner = "",
+  ) {
+    this.key = `${owner}:${id}`;
     this.presence = new CursorEphemeralStore(this.doc.peerIdStr);
     this.stops.push(
       this.doc.subscribeLocalUpdates((update) => {
         this.seq++;
         if (this.ready) this.sendUpdate(update);
         this.refresh();
+        this.keepSoon();
       }),
       this.presence.subscribeLocalUpdates((bytes) => {
         if (this.ready) this.ws?.send(frame(1, bytes));
@@ -81,11 +130,46 @@ export class LiveDoc {
     const offline = () => this.ws?.close();
     addEventListener("online", online);
     addEventListener("offline", offline);
+    // Leaving the page is the last chance to write what is unsent.
+    const leaving = () => document.visibilityState === "hidden" && this.keep();
+    document.addEventListener("visibilitychange", leaving);
     this.stops.push(() => {
       removeEventListener("online", online);
       removeEventListener("offline", offline);
+      document.removeEventListener("visibilitychange", leaving);
     });
-    this.connect();
+    // Edits left unsent last time come back first, so the first exchange with the server sends them.
+    stored(this.key, "readonly", (store) => store.get(this.key)).then((bytes) => {
+      if (this.closed) return;
+      if (bytes instanceof Uint8Array && bytes.length) {
+        try {
+          this.doc.import(bytes);
+          this.kept = true;
+        } catch {}
+      }
+      this.started = true;
+      this.connect();
+    });
+  }
+  private started = false;
+
+  private keepSoon() {
+    clearTimeout(this.keeping);
+    this.keeping = setTimeout(() => this.keep(), 400);
+  }
+
+  /** Writes the document to this browser's storage while it holds unsent edits, and removes it once it does not. */
+  private keep() {
+    clearTimeout(this.keeping);
+    if (this.state.ended) return;
+    if (this.unsaved || (this.kept && !this.ready)) {
+      this.kept = true;
+      const bytes = this.doc.export({ mode: "snapshot" });
+      stored(this.key, "readwrite", (store) => store.put(bytes, this.key));
+    } else if (this.kept && this.ready) {
+      this.kept = false;
+      stored(this.key, "readwrite", (store) => store.delete(this.key));
+    }
   }
 
   subscribe = (listener: () => void) => {
@@ -104,6 +188,7 @@ export class LiveDoc {
   }
 
   destroy() {
+    this.keep();
     this.closed = true;
     clearTimeout(this.retry);
     clearTimeout(this.watchdog);
@@ -142,7 +227,7 @@ export class LiveDoc {
   }
 
   private connect() {
-    if (this.closed || this.state.ended || this.ws) return;
+    if (this.closed || this.state.ended || this.ws || !this.started) return;
     clearTimeout(this.retry);
     // The browser says there is no network. It says so again when there is one.
     if (!navigator.onLine) return;
@@ -168,10 +253,12 @@ export class LiveDoc {
           this.catchUp(m.version as string);
           this.set({ loaded: true, role: m.role as Role, title: m.title as string });
           this.refresh();
+          this.keepSoon();
           break;
         case "ack":
           this.acked = Math.max(this.acked, m.seq as number);
           this.refresh();
+          this.keepSoon();
           break;
         case "resync":
           this.catchUp(m.version as string);
@@ -180,6 +267,7 @@ export class LiveDoc {
           // The server did not take the edit. Count it as handled so the page does not wait for it for ever.
           this.acked = Math.max(this.acked, m.seq as number);
           this.refresh();
+          this.keepSoon();
           break;
         case "people": {
           const people = m.people as PersonHere[];
@@ -198,6 +286,10 @@ export class LiveDoc {
           this.set({ role: m.role as Role });
           break;
         case "gone":
+          // No longer this person's to edit, so nothing is kept for later either.
+          stored(this.key, "readwrite", (store) => store.delete(this.key));
+          this.set({ ended: m.t });
+          break;
         case "signed-out":
           this.set({ ended: m.t });
           break;

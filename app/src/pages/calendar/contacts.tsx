@@ -12,7 +12,7 @@ import { Field } from "./fields";
 const lines = (value: string) => value.split(/[\n,]/).map((v) => v.trim()).filter(Boolean);
 
 /** The address book, in a panel at the side: search, add, change and delete contacts. */
-export function ContactsSheet({ onClose }: { onClose: () => void }) {
+export function ContactsSheet({ onClose, openId }: { onClose: () => void; /** A contact to show straight away, from a link. */ openId?: string }) {
   const [contacts, setContacts] = useState<Contact[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [q, setQ] = useState("");
@@ -32,6 +32,15 @@ export function ContactsSheet({ onClose }: { onClose: () => void }) {
     const timer = setTimeout(() => load(q), q ? 200 : 0);
     return () => clearTimeout(timer);
   }, [q, load]);
+
+  // A link names one contact. It opens once, when the list that holds it has arrived.
+  const [linked, setLinked] = useState(openId);
+  useEffect(() => {
+    const found = linked && contacts?.find((contact) => contact.id === linked);
+    if (!linked || !contacts) return;
+    setLinked(undefined);
+    if (found) setEditing(found);
+  }, [linked, contacts]);
 
   return (
     <Sheet onOpenChange={(open) => !open && onClose()} open>

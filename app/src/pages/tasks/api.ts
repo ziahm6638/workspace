@@ -35,6 +35,8 @@ export interface Task {
 
 export interface TaskDetail extends Task {
   notes: string;
+  /** The notes carry formatting this page cannot show. */
+  notesFormatted: boolean;
   created: string;
   createdBy: Person | null;
   doneAt: string | null;

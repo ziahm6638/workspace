@@ -46,6 +46,18 @@ LIVEKIT_URL=ws://$MEET_HOST:$MEET_PORT
 LIVEKIT_API_KEY=devkey
 LIVEKIT_API_SECRET=secret
 MAIL_DOMAIN=workspace.$domain
+# A mail sink catches what the app sends (password resets, invitations) and shows it on a web page.
+SMTP_PORT=$((1025 + SLOT * 10))
+SINK_PORT=$((8025 + SLOT * 10))
+SINK_URL=http://localhost:$SINK_PORT
+# WS_DEV_SIGNUP=closed makes the app behave like a real one: only the first account can sign up.
+case "${WS_DEV_SIGNUP:-open}" in
+  open) SIGNUP_OPEN=true ;;
+  closed) SIGNUP_OPEN=false ;;
+  *) echo "WS_DEV_SIGNUP must be open or closed." >&2; exit 1 ;;
+esac
+# Where the app's image is built from.
+APP_BUILD=${APP_BUILD:-../../app}
 # The slot's secrets and the app's database live here, outside git.
 SLOT_DIR=$PWD/.slots/$SLOT
 APP_DATA=$SLOT_DIR/app
@@ -85,69 +97,11 @@ wait_for() {
   done
 }
 
-# Stalwart's management API, called from inside its container, where port 8080
-# always answers. The recovery admin from compose.yaml signs in with a password.
-stalwart() {
-  compose exec -T mail curl -fsS -u "admin:$MAIL_ADMIN_PASSWORD" http://localhost:8080/jmap \
-    -H 'content-type: application/json' \
-    -d "{\"using\":[\"urn:ietf:params:jmap:core\",\"urn:stalwart:jmap\"],\"methodCalls\":[$1]}"
-}
-mail_alive() { compose exec -T mail curl -fsS -o /dev/null http://localhost:8080/healthz/live 2>/dev/null; }
-restart_mail() {
-  compose restart mail
-  until mail_alive; do sleep 1; done
-}
-
-# Finishes Stalwart's first-run setup and points it at the app for sign-in. The app
-# must be answering. Does nothing the second time.
-setup_mail() {
-  until mail_alive; do sleep 1; done
-  # A new Stalwart refuses everything except its setup call.
-  if stalwart '["x:Directory/query",{},"c1"]' | grep -q 'bootstrap mode'; then
-    echo "Setting up Stalwart"
-    stalwart '["x:Bootstrap/set",{"update":{"singleton":{
-      "defaultHostname":"'"$MAIL_HOST"'","defaultDomain":"'"$MAIL_DOMAIN"'",
-      "requestTlsCertificate":false,"generateDkimKeys":false,
-      "dataStore":{"@type":"RocksDb","path":"/var/lib/stalwart/data"},
-      "tracer":{"@type":"Stdout","enable":true,"level":"info","ansi":false,"multiline":false}}}},"c1"]' > /dev/null
-    restart_mail
-    until ! stalwart '["x:Directory/query",{},"c1"]' | grep -q 'bootstrap mode'; do sleep 1; done
-  fi
-  changed=0
-  # Stalwart listens on 8080. In other slots it must also answer on the slot's
-  # port, because the addresses it hands out in JMAP replies use that port.
-  if [ "$MAIL_PORT" != 8080 ]; then
-    listener=$(stalwart '["x:NetworkListener/get",{"properties":["name","bind"]},"c1"]' |
-      jq -r --arg bind "[::]:$MAIL_PORT" '.methodResponses[0][1].list[] | select(.name == "http" and (.bind[$bind] | not)) | .id')
-    if [ -n "$listener" ]; then
-      stalwart '["x:NetworkListener/set",{"update":{"'"$listener"'":{"bind":{"[::]:8080":true,"[::]:'"$MAIL_PORT"'":true}}}},"c1"]' > /dev/null
-      changed=1
-    fi
-  fi
-  # Accounts come from the app: Stalwart checks the app's tokens and creates the mailbox on first use.
-  if ! stalwart '["x:Directory/query",{},"c1"]' | grep -q '"ids":\["'; then
-    echo "Pointing Stalwart at the app for sign-in"
-    stalwart '["x:Directory/set",{"create":{"app":{"@type":"Oidc","description":"Workspace app",
-      "issuerUrl":"'"$APP_URL"'/api/auth","claimUsername":"preferred_username",
-      "usernameDomain":"'"$MAIL_DOMAIN"'","claimName":"name",
-      "acceptedAudiences":{"'"$MAIL_URL"'":true}}}},"c1"],
-      ["x:Authentication/set",{"update":{"singleton":{"directoryId":"#app"}}},"c2"]' > /dev/null
-    changed=1
-  fi
-  [ "$changed" = 0 ] || restart_mail
-  wait_for "$MAIL_URL/healthz/live"
-  # Stalwart reads the app's sign-in details once, when it starts. If the app was
-  # not answering then, it refuses every token with a 500 until it is restarted.
-  # A made-up token gets a 401 when all is well.
-  if [ "$(mail_token_status)" != 401 ]; then
-    restart_mail
-    wait_for "$MAIL_URL/healthz/live"
-    [ "$(mail_token_status)" = 401 ] || { echo "Stalwart cannot read the app's sign-in details at $APP_URL/api/auth" >&2; exit 1; }
-  fi
-}
-mail_token_status() { curl -s -o /dev/null -w '%{http_code}' -H 'authorization: Bearer x.y.z' "$MAIL_URL/jmap/session"; }
+# Stalwart's first-run setup: setup_mail, used by up.sh and source.sh.
+. ../stalwart.sh
 
 wait_for_backends() {
+  wait_for "$MAIL_URL/healthz/live"
   wait_for "$FILES_URL/.well-known/openid-configuration"
   wait_for "$CHAT_URL/_matrix/client/versions"
   wait_for "$TASKS_URL/api/v1/info"

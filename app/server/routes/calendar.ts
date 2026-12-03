@@ -2,6 +2,7 @@ import { type Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { mailFor } from "../backends.ts";
 import { devUiOrigin, mailDomain, publicUrl } from "../config.ts";
+import { personByHandle } from "../docs/store.ts";
 
 // The calendar feature's server routes, mounted at /api/calendar by the list in ../index.ts.
 // Calendars and events go over JMAP for Calendars, contacts over JMAP for Contacts,
@@ -417,6 +418,37 @@ routes.get("/events", async (c) => {
   return c.json({ events, partial });
 });
 
+// Events whose title, place or description has the words in `q`, in every calendar the user can read.
+// Stalwart matches whole words. A repeating event is listed once, at its first date.
+routes.get("/search", async (c) => {
+  const session = await sessionFor(c);
+  const q = (c.req.query("q") ?? "").trim().slice(0, 100);
+  if (q.length < 2) return c.json({ events: [] });
+  const found = await Promise.all(
+    session.accounts.map(async (account) => {
+      const [, got] = await jmap(c, [
+        ["CalendarEvent/query", { accountId: account.id, filter: { text: q }, limit: 20 }, "q"],
+        [
+          "CalendarEvent/get",
+          { accountId: account.id, "#ids": { resultOf: "q", name: "CalendarEvent/query", path: "/ids" }, properties: ["title", "start", "timeZone", "showWithoutTime", "locations", "status"] },
+          "g",
+        ],
+      ]);
+      if (got.error) return [];
+      return (got.list as Json[]).map((ev) => ({
+        id: `${account.id}.${ev.id}`,
+        title: String(ev.title ?? "") || "Untitled",
+        /** The wall-clock start in the event's own time zone, as 2026-01-31T09:30:00. */
+        start: String(ev.start ?? ""),
+        allDay: ev.showWithoutTime === true,
+        location: String(Object.values((ev.locations ?? {}) as Record<string, Json>)[0]?.name ?? ""),
+        cancelled: ev.status === "cancelled",
+      }));
+    }),
+  );
+  return c.json({ events: found.flat().sort((a, b) => b.start.localeCompare(a.start)) });
+});
+
 /** The JSCalendar time properties for what the browser sent: either a day and a count of days, or two instants. */
 function timing(data: Json, tz: string, eventZone?: string | null): Json {
   if (data.allDay === true) {
@@ -469,6 +501,11 @@ function participants(session: Session, name: string, invite: unknown, existing:
     roles: { owner: true, attendee: true },
     participationStatus: "accepted",
   };
+  // An address on this server has to be someone's. A typing slip would otherwise invite nobody, silently.
+  for (const address of addresses) {
+    const [handle, domain] = address.split("@");
+    if (domain === mailDomain && !byAddress.has(address) && !personByHandle(handle ?? "")) fail(400, `Nobody here has the handle ${handle}.`);
+  }
   addresses.forEach((address, i) => {
     const old = byAddress.get(address);
     out[old?.key ?? `guest${Date.now().toString(36)}${i}`] = old?.p ?? {

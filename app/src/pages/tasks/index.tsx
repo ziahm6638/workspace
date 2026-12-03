@@ -10,6 +10,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/c
 import { Sheet, SheetPopup, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useDeepLink } from "@/lib/nav";
 import type { PageProps } from "@/pages/page";
 import { api, type Board as BoardData, errorText, type MyTasks, type Project, type ProjectTasks, type Task } from "./api";
 import { Board } from "./board";
@@ -93,6 +94,22 @@ export default function Tasks(_: PageProps) {
   const [naming, setNaming] = useState<"new" | "rename" | null>(null);
   const [sharing, setSharing] = useState<Project | null>(null);
   const [deleting, setDeleting] = useState<Project | null>(null);
+
+  // /tasks?task=<id> opens one task. /tasks?new=1 puts the cursor in the box that adds one.
+  const addBox = useRef<HTMLInputElement>(null);
+  const [wantNew, setWantNew] = useState(false);
+  useDeepLink("tasks", ["task", "new"], (query) => {
+    const id = Number(query.get("task"));
+    if (Number.isSafeInteger(id) && id > 0) setSelectedId(id);
+    else if (query.has("new")) setWantNew(true);
+  });
+  const ready = projects !== null;
+  useEffect(() => {
+    if (!wantNew || !ready) return;
+    setWantNew(false);
+    setSelectedId(null);
+    requestAnimationFrame(() => addBox.current?.focus());
+  }, [wantNew, ready]);
 
   const wide = useMedia("(min-width: 1280px)");
   const request = useRef(0);
@@ -367,6 +384,7 @@ export default function Tasks(_: PageProps) {
         disabled={addTo === null}
         onChange={(e) => setDraft(e.target.value)}
         placeholder={addTo === null && projects ? "Create a project to add tasks" : "Add a task"}
+        ref={addBox}
         value={draft}
       />
       <DuePicker emptyLabel="Due" onChange={setDraftDue} size="default" value={draftDue} />

@@ -10,6 +10,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { LinkedText } from "@/components/linked-text";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -151,6 +152,7 @@ export function TaskDetail({
   }
 
   const locked = !task.canEdit || task.projectArchived;
+  const links = [...new Set(notes.match(/https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g) ?? [])].slice(0, 5);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -255,6 +257,18 @@ export function TaskDetail({
             placeholder={locked ? "" : "Add details"}
             value={notes}
           />
+          {task.notesFormatted && !locked && (
+            <p className="text-muted-foreground text-xs">These notes were formatted in another app. Editing them here keeps the words and drops the formatting.</p>
+          )}
+          {links.length > 0 && (
+            <ul aria-label="Links in the notes" className="flex flex-col gap-0.5 text-sm">
+              {links.map((link) => (
+                <li className="truncate" key={link}>
+                  <LinkedText text={link} />
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
 
         <p className="text-muted-foreground text-xs">

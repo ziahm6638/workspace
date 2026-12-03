@@ -4,6 +4,7 @@
 
 import { FileIcon, PaperclipIcon, SendIcon, Trash2Icon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PeopleSuggest } from "@/components/people-suggest";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -118,27 +119,44 @@ function AddressRow({
   children?: React.ReactNode;
 }) {
   const id = `mail-compose-${label.toLowerCase()}`;
+  // The entry being typed: what follows the last comma or semicolon.
+  const typed = value.slice(Math.max(value.lastIndexOf(","), value.lastIndexOf(";")) + 1);
   return (
     <div className="border-b px-4">
       <div className="flex items-center gap-2">
         <label className="w-8 shrink-0 text-muted-foreground text-xs" htmlFor={id}>
           {label}
         </label>
-        <input
-          aria-describedby={bad.length ? `${id}-error` : undefined}
-          aria-invalid={bad.length > 0 || undefined}
-          autoCapitalize="off"
-          autoComplete="off"
-          autoCorrect="off"
-          className={field}
-          id={id}
-          inputMode="email"
-          onChange={(e) => onChange(e.target.value)}
-          placeholder="name@example.com, another@example.com"
-          ref={inputRef}
-          spellCheck={false}
-          value={value}
-        />
+        <PeopleSuggest
+          onPick={(person) => {
+            const label = person.name && person.name !== person.email ? `${person.name.replace(/[<>,;"]/g, " ").trim()} <${person.email}>` : person.email;
+            const before = value.slice(0, value.length - typed.length);
+            onChange(`${before}${before && !before.endsWith(" ") ? " " : ""}${label}, `);
+          }}
+          query={typed}
+        >
+          {(bind) => (
+            <input
+              {...bind}
+              aria-describedby={bad.length ? `${id}-error` : undefined}
+              aria-invalid={bad.length > 0 || undefined}
+              autoCapitalize="off"
+              autoComplete="off"
+              autoCorrect="off"
+              className={cn(field, "w-full")}
+              id={id}
+              inputMode="email"
+              onChange={(e) => onChange(e.target.value)}
+              onKeyDown={(e) => {
+                bind.onKeyDown(e);
+              }}
+              placeholder="name@example.com, another@example.com"
+              ref={inputRef}
+              spellCheck={false}
+              value={value}
+            />
+          )}
+        </PeopleSuggest>
         {children}
       </div>
       {bad.length > 0 && (

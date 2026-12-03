@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Drive, type DriveItem, type DrivePlace, type DriveSortKey } from "@/components/drive";
 import { Button } from "@/components/ui/button";
 import { MenuItem, MenuSeparator } from "@/components/ui/menu";
+import { useDeepLink } from "@/lib/nav";
 import { api, contentUrl, type FileItem, formatSize, formatWhen, type SharedItem, type Space, type TrashItem } from "./api";
 import { ConfirmDialog, MoveDialog, NameDialog, PreviewDialog, ShareDialog } from "./dialogs";
 import { UploadPanel, useUploads } from "./uploads";
@@ -77,6 +78,8 @@ export default function Files() {
   const [where, setWhere] = useState(readWhere);
   const [sort, setSort] = useState<{ key: DriveSortKey; dir: "asc" | "desc" }>({ key: "name", dir: "asc" });
   const [entries, setEntries] = useState<Entry[] | null>(null);
+  /** The address the entries were loaded for, so a link is not answered from the folder before it. */
+  const [loadedKey, setLoadedKey] = useState("");
   const [canAdd, setCanAdd] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -145,6 +148,7 @@ export default function Files() {
       (result) => {
         if (!current) return;
         setEntries(result.entries);
+        setLoadedKey(key);
         setCanAdd(result.canAdd);
         setError(null);
       },
@@ -240,6 +244,18 @@ export default function Files() {
     if (file.preview === "pdf") window.open(contentUrl(fileRoot, path, "inline"), "_blank", "noopener");
     else setOpen({ kind: "preview", root: fileRoot, path, name: file.name, size: file.size, modified: file.modified, preview: file.preview });
   };
+
+  // /files?p=<folder>&file=<name> opens one file of that folder. The folder is read from the address like any other.
+  const [wantFile, setWantFile] = useState<string | null>(null);
+  useDeepLink("files", ["file"], (query) => setWantFile(query.get("file")));
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the folder's listing arrives.
+  useEffect(() => {
+    if (!wantFile || !entries || where.place !== "files" || loadedKey !== addressOf(where)) return;
+    setWantFile(null);
+    const hit = entries.find((e) => e.type === "file" && e.file.kind === "file" && e.file.name === wantFile);
+    if (hit?.type === "file") openFile(hit.root, hit.file.path, hit.file);
+    else setNotice(`“${wantFile}” is not in this folder any more.`);
+  }, [wantFile, entries, where, loadedKey]);
 
   const openEntry = (e: Entry) => {
     if (e.type === "trash" || !space) return;

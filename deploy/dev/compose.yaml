@@ -9,12 +9,12 @@
 
 services:
   app:
-    build: ../../app
+    build: ${APP_BUILD}
     environment:
       PUBLIC_URL: ${APP_URL}
       PORT: ${APP_PORT}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}
-      SIGNUP_OPEN: "true"
+      SIGNUP_OPEN: "${SIGNUP_OPEN}"
       MAIL_DOMAIN: ${MAIL_DOMAIN}
       MAIL_URL: ${MAIL_URL}
       FILES_URL: ${FILES_URL}
@@ -25,6 +25,10 @@ services:
       LIVEKIT_URL: ${LIVEKIT_URL}
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      SMTP_HOST: sink
+      SMTP_PORT: "1025"
+      SMTP_FROM: Workspace <workspace@${MAIL_DOMAIN}>
+      SMTP_STARTTLS: "false"
     ports:
       - "127.0.0.1:${APP_PORT}:${APP_PORT}"
     volumes:
@@ -129,6 +133,13 @@ services:
     networks:
       default:
         aliases: ["${MEET_HOST}"]
+
+  # Catches every email the app sends and delivers none. Read them at the address ./up.sh prints.
+  sink:
+    image: axllent/mailpit:latest
+    ports:
+      - "127.0.0.1:${SMTP_PORT}:1025"
+      - "127.0.0.1:${SINK_PORT}:8025"
 
   tasks-volumes:
     # New volumes belong to root and Vikunja runs as user 1000, so hand them over first.

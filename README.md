@@ -1,178 +1,196 @@
 # Workspace
 
-One app for mail, calendar, files, chat, tasks, docs and meetings, on servers you run yourself.
+One web app in front of servers you run yourself, with one account for all of it. Its sections: Mail, Calendar (with contacts), Files, Chat, Tasks, Docs, Meet.
 
-This is an early project. The backend servers below run today. The app that joins them into one interface has a first slice: sign-in, the frame its sections live in, and a page that shows whether each backend answers and who it knows you as. One account in the app signs you in to all four servers. The app does not read your mail, files, chat or tasks yet.
+## What it is
 
-## The idea
+Good open-source servers already exist for most of these jobs. Workspace leaves each one whole and puts a single interface and a single login in front of them. The app is one small server, in `app/`. It signs people in, serves the pages, and calls each backend as the person who is signed in. The browser never talks to a backend directly, except for the sound and video of a meeting.
 
-Good open-source servers already exist for each job. What is missing is one interface over all of them, and one install that sets them up together. Phase one leaves each server whole and builds a single app that talks to every one of them through its API.
+| Job | Server | How the app reaches it |
+| --- | --- | --- |
+| Mail, calendar, contacts | [Stalwart](https://stalw.art) | JMAP |
+| Files | [OpenCloud](https://opencloud.eu) | Its Graph API and WebDAV |
+| Chat | [Tuwunel](https://github.com/matrix-construct/tuwunel) | The Matrix client API |
+| Tasks | [Vikunja](https://vikunja.io) | REST |
+| Meetings | [LiveKit](https://livekit.io) | LiveKit's server API; browsers connect to LiveKit for the call |
+| Documents | The app itself | Stored in the app's own SQLite file, edited live over a WebSocket |
 
-| Job | Server | Written in | How the app reaches it |
-| --- | --- | --- | --- |
-| Mail, calendar, contacts | [Stalwart](https://stalw.art) | Rust | JMAP |
-| Files | [OpenCloud](https://opencloud.eu) | Go | Its file API and WebDAV |
-| Chat | [Tuwunel](https://github.com/matrix-construct/tuwunel) | Rust | The Matrix client API |
-| Tasks | [Vikunja](https://vikunja.io) | Go | REST |
-| Meetings | [LiveKit](https://livekit.io) | Go | LiveKit's client SDK |
-
-Docs, search across everything, and links between items need a small server of our own, called the hub. It will relay live document edits, keep one search index, hand out meeting tokens, and serve the app.
+Each person has a handle, chosen when the account is made, and it is their name everywhere: the mailbox `handle@` your mail domain, the chat name `@handle:` followed by the app's hostname, and the user `handle` in OpenCloud and Vikunja. The app creates all four accounts when the person signs up.
 
 ## Status
 
+This is an early project. Every row below was exercised on one machine with the dev stack. The production compose file was also brought up over plain HTTP and checked for sign-in, the four backend accounts, invitations, calendar sharing, search, a live document and a meeting with a guest. The project has not yet been run behind a real TLS proxy, and has not delivered mail to or from the internet.
+
 | Part | State |
 | --- | --- |
-| Backend servers (`deploy/compose.yaml`) | Running |
-| The app (`app/`) | Sign-in and the frame only. No backend data yet |
-| One login across all servers | Working. The app signs each user in to all four servers and creates the account there on first use |
-| Signing in to a server's own web or desktop client with the app account | Vikunja only |
-| A dev stack on one machine (`deploy/dev/`) | Working |
-| The hub | Not started |
-| Meetings | Not wired in |
+| Accounts | Working: the first account is the owner, others join by invitation or open sign-up, with roles, password reset and two-factor codes |
+| Home | Working: today's and tomorrow's events, unread mail and chats, tasks due, recent documents and files |
+| Search | Working: one box (Cmd or Ctrl+K) over every section. See the limits below |
+| Mail | Working between people on one server: write, read, attach, archive, search. Delivery to and from the internet is untested |
+| Calendar and contacts | Working: events, repeats, invitations between people here, shared calendars, an address book |
+| Files | Working: folders, uploads, previews, trash, sharing with people here |
+| Chat | Working: channels and direct messages, replies, reactions, files, unread counts |
+| Tasks | Working: projects, lists and boards, due dates, sharing a project |
+| Docs | Working: live editing by several people, sharing, version history, export |
+| Meet | Working: rooms with a lasting link, guests without an account, a waiting room. The owner can end a meeting for everyone |
+| One install for everything (`deploy/`) | Working over plain HTTP on one machine. Untested behind a TLS proxy |
 
-## Run the backends
+## Quick start
 
-You need Docker, and a reverse proxy that gives each service its own HTTPS hostname.
+### Try it on one machine
+
+This runs the production compose file with plain HTTP, made-up secrets and no reverse proxy. It is for looking around. You need Docker with Compose, `curl`, `jq` and `openssl`, and ports 4300 to 4392 free.
 
 ```sh
 cd deploy
-cp .env.example .env    # then fill it in
-docker compose up -d
+./try-local.sh          # builds and starts everything, then prints the address
+./try-local.sh check    # optional: checks sign-in, invitations, calendar sharing, a meeting link and search
+./try-local.sh down     # stops it and deletes its data
 ```
 
-Each service listens on localhost only. Point your reverse proxy at these ports:
+Open `http://app.localhost:4300` and create the first account. It becomes the owner. The `check` step needs a stack with no accounts yet, so run it before you create one.
 
-| Service | Port |
-| --- | --- |
-| Mail | 8080 |
-| Files | 9200 |
-| Chat | 8008 |
-| Tasks | 3456 |
+### Run it for real
 
-Stalwart opens a setup wizard the first time it starts. Follow [its Docker guide](https://stalw.art/docs/install/platform/docker) to finish it. Receiving real mail also needs a public IP address with port 25 open.
+You need a machine with Docker and Compose, `curl` and `jq`, six hostnames that point at it, and a reverse proxy that serves each hostname over HTTPS. Set the proxy up first, because the servers reach each other through those public hostnames.
 
-### One login
+| Hostname in `.env` | Proxy it to | What it is |
+| --- | --- | --- |
+| `APP_HOST` | `127.0.0.1:3000` | The app. This is the address people open |
+| `MAIL_HOST` | `127.0.0.1:8080` | Stalwart |
+| `FILES_HOST` | `127.0.0.1:9200` | OpenCloud |
+| `CHAT_HOST` | `127.0.0.1:8008` | Tuwunel |
+| `TASKS_HOST` | `127.0.0.1:3456` | Vikunja |
+| `MEET_HOST` | `127.0.0.1:7880` | LiveKit's signalling, which is a WebSocket |
 
-The servers take their accounts from the app, so the app has to be running at `https://APP_HOST` before OpenCloud and Vikunja start. Each person has a handle, chosen when the account is created. It is the same name everywhere:
-
-| Server | The account it creates |
-| --- | --- |
-| Stalwart | The mailbox `handle@` your mail domain |
-| OpenCloud | The user `handle` |
-| Tuwunel | `@handle:` followed by the app's hostname |
-| Vikunja | The user `handle` |
-
-OpenCloud, Tuwunel and Vikunja are set up by `compose.yaml` and the two shared secrets in `.env`. Stalwart needs two calls after its wizard is done. Replace the three example values with your own:
+LiveKit also needs two ports that browsers reach directly, without the proxy: TCP 7881 and UDP 7882. Open both in the firewall.
 
 ```sh
-curl -u "admin:$MAIL_ADMIN_PASSWORD" https://mail.example.com/jmap \
-  -H 'content-type: application/json' -d '{
-  "using": ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"],
-  "methodCalls": [
-    ["x:Directory/set", {"create": {"app": {
-      "@type": "Oidc", "description": "Workspace app",
-      "issuerUrl": "https://workspace.example.com/api/auth",
-      "claimUsername": "preferred_username", "claimName": "name",
-      "usernameDomain": "example.com",
-      "acceptedAudiences": {"https://mail.example.com": true}}}}, "c1"],
-    ["x:Authentication/set", {"update": {"singleton": {"directoryId": "#app"}}}, "c2"]
-  ]}'
+cd deploy
+cp .env.example .env    # fill it in; the file says how to generate each secret
+./setup.sh
 ```
 
-Then restart Stalwart with `docker compose restart mail`. Stalwart reads the app's sign-in details once, when it starts. If the app is not answering at that moment, Stalwart refuses every sign-in until you restart it again with the app up. From then on it only accepts accounts that come from the app, and the admin account its wizard gave you stops working. The recovery admin, `admin` with `MAIL_ADMIN_PASSWORD`, keeps working, so leave `STALWART_RECOVERY_ADMIN` set. To go back, send the second call again with `"directoryId": null` and restart once more.
+`setup.sh` builds the app, starts everything and does Stalwart's one-off setup: it takes Stalwart out of its first-run mode, tells it to accept the app's accounts, and lets accounts look each other up so calendars can be shared. If a hostname does not answer, the script stops and names it. It is safe to run again. When it finishes, open `https://APP_HOST` and create the first account.
 
-Three limits to know about:
+After the owner exists, sign-up is closed. The owner invites people from Settings, by email if outgoing email is set up, or with a link to pass on.
 
-- OpenCloud's own web and desktop clients cannot sign in yet. The app can reach your files, but it does not register those clients.
-- Nobody is an OpenCloud admin. Every account gets the plain user role.
-- Tuwunel's server name cannot be changed. If yours was started under another name, its data folder has to be emptied before it can use this one.
+Two choices are permanent. `APP_HOST` becomes the server name inside every chat address, and Tuwunel cannot change it later. `BETTER_AUTH_SECRET` encrypts what the app stores, so it has to stay the same for the life of the install.
 
-## Run the app
+To receive mail from the internet, Stalwart also needs ports 25, 465 and 993 published (they are commented out in `compose.yaml`), DNS records for the mail domain, and its own TLS and DKIM setup. `setup.sh` does none of that and this project has not tested it.
 
-The app is in `app/`. It is one small server that handles sign-in, serves the interface, checks whether each backend answers and signs you in to each one. The Files and Calendar pages show sample data, and the other sections are placeholders.
+## Settings
 
-You need [Bun](https://bun.sh) 1.3 or newer.
+`deploy/.env.example` lists every setting of the whole install. The table below is what the app itself reads. With `deploy/compose.yaml` you set these through `deploy/.env`; when you run the app on its own, `app/.env.example` is the starting point.
+
+| Setting | Default | What it is |
+| --- | --- | --- |
+| `PUBLIC_URL` | `http://localhost:3000` | The address people open. Requests that change something must come from this origin |
+| `BETTER_AUTH_SECRET` | None | Signs session cookies and encrypts stored credentials. Required in production, at least 32 characters |
+| `PORT` | `3000` | Port the server listens on |
+| `DATA_DIR` | `./data` (`/data` in the image) | Folder for the app's SQLite files |
+| `SIGNUP_OPEN` | `false` | `true` lets anyone create an account. The first account can always be created |
+| `MAIL_URL`, `FILES_URL`, `CHAT_URL`, `TASKS_URL` | Empty | Address of each backend. Without one, that section answers that its backend is not configured |
+| `MAIL_DOMAIN` | Hostname in `PUBLIC_URL` | Domain of the mailboxes. Must match the mail domain in Stalwart |
+| `CHAT_SERVER_NAME` | Hostname in `PUBLIC_URL` | The part after the colon in chat names. Must match Tuwunel's server name |
+| `CHAT_JWT_SECRET` | None | Shared with Tuwunel. Required in production when `CHAT_URL` is set |
+| `TASKS_OIDC_CLIENT_SECRET` | None | Shared with Vikunja. Required in production when `TASKS_URL` is set |
+| `LIVEKIT_URL` | Empty | Where browsers reach LiveKit, `wss://` behind TLS. Meet needs this and the two settings below |
+| `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | Empty | The key pair LiveKit was started with. They sign meeting tokens and stay on the server |
+| `SMTP_HOST`, `SMTP_FROM` | Empty | Outgoing email for invitations and password resets. Both are needed. Without them the owner makes links by hand in Settings |
+| `SMTP_PORT` | `587` | Port 465 is TLS from the first byte |
+| `SMTP_USER`, `SMTP_PASS` | Empty | Sign-in for the SMTP server, if it wants one |
+| `SMTP_STARTTLS` | `true` | `false` sends without upgrading to TLS on ports other than 465 |
+| `SMTP_TLS_REJECT_UNAUTHORIZED` | `true` | `false` accepts a certificate that cannot be checked |
+| `CLIENT_IP_HEADER` | Empty | The header your proxy puts the visitor's address in, such as `cf-connecting-ip`. Set it only when every request comes through that proxy |
+| `DOCS_IMAGE_MAX_MB` | `5` | Largest picture that can be put in a document, from 1 to 50 |
+| `RATE_LIMIT` | On in production | `true` turns the sign-in limits on outside production |
+
+The visitor's address is used for sign-in limits and the list of sessions. Without `CLIENT_IP_HEADER`, a connection from a private address is taken to be your proxy, and the app reads the last entry of `X-Forwarded-For`.
+
+## What the reverse proxy must allow
+
+These come from how the sections work. The app reaches the backends through their public hostnames, so the body sizes apply to those hostnames too.
+
+| Where | Requirement |
+| --- | --- |
+| `APP_HOST`, paths under `/api/docs/` | WebSocket upgrades. Open documents are edited over a socket, and one message can be up to 8 MB |
+| `APP_HOST`, `/api/chat/stream` | No response buffering and no cap on how long a response may last. It is one long event stream per open chat page and sends something at least every 8 seconds |
+| `CHAT_HOST` | Requests that wait up to 25 seconds for an answer |
+| `MEET_HOST` | WebSocket upgrades |
+| `APP_HOST`, `MAIL_HOST` and `CHAT_HOST` | Request bodies of 20 MB, the largest single mail attachment or chat file |
+| `APP_HOST` and `FILES_HOST` | Request bodies of 8 MB. Larger files are uploaded in pieces of that size |
+| `APP_HOST` | Request bodies of `DOCS_IMAGE_MAX_MB` if you raise it above 20 |
+
+nginx allows request bodies of 1 MB unless told otherwise, which would break uploads.
+
+## Backups
+
+Everything lives in Docker volumes. With the project name from `compose.yaml` they are prefixed `workspace_`.
+
+| Volume | What is in it |
+| --- | --- |
+| `app-data` | `auth.sqlite` (accounts, sessions and the credentials the app holds for each backend, encrypted), `docs.sqlite` (documents, their history and pictures), `meet.sqlite` (meeting rooms) |
+| `mail-data`, `mail-etc` | Stalwart's data and its configuration |
+| `files-data`, `files-etc` | OpenCloud's files and its configuration |
+| `chat-data` | Tuwunel's database |
+| `tasks-db`, `tasks-files` | Vikunja's SQLite file and its attachments |
+
+LiveKit keeps nothing on disk. The SQLite files are in WAL mode, so copy the whole volume with the stack stopped, or use SQLite's own backup command. Keep `deploy/.env` with the backup: without `BETTER_AUTH_SECRET` the stored credentials cannot be read. A restore has not been rehearsed.
+
+## Known limits
+
+- **Search.** Mail, events and chat messages match whole words, so `inv` does not find `invoice`. Files are found by name only, because OpenCloud reads inside files only when run with a text extractor, which this setup does not include. Files shared with you are matched by name. A document's text becomes searchable about two seconds after an edit.
+- **Invitations.** Stalwart does not send invitations for an event that is already in the past.
+- **Other clients.** The project is used through its own web app. Signing in to the backends with other programs, such as an IMAP mail client, a Matrix app or OpenCloud's desktop sync, is not set up or tested.
+- **Chat.** Federation with other Matrix servers is switched off.
+- **Tasks.** Notes are edited as plain text. Formatting made in another Vikunja client is kept until the notes are edited here.
+- **Docs.** Edits made while offline are kept in the browser they were made in and sent when that browser opens the document again.
+- **Meetings.** One LiveKit server carries every call, and it must be reachable on its two media ports.
+- **Deleting an account** removes it from the app. Its mailbox, files, chats and tasks stay on the backends, and its handle cannot be taken again.
+- **OpenCloud** runs with `OC_INSECURE=true`, as in the dev stack.
+
+## Development
+
+The app needs [Bun](https://bun.sh) 1.3 or newer. `deploy/dev/` runs the backends in Docker, already wired for one login, and needs `curl`, `openssl` and `jq` as well.
+
+```sh
+cd deploy/dev
+./source.sh   # backends in Docker, the app from the code in app/, reloading as you edit
+./up.sh       # or: everything in Docker, the app built into an image
+./smoke.sh    # creates two accounts and checks all four backends know each one
+./reset.sh    # stops it and deletes all its data
+```
+
+`source.sh` prints three addresses: the interface at `http://app.localhost:5173`, the server at `http://app.localhost:3000` for `curl` and `smoke.sh`, and a page at `http://localhost:8025` that catches the email the app sends. Sign-up is open in the dev stack. `WS_DEV_SIGNUP=closed ./source.sh` closes it after the first account, as a real install does.
+
+Set `WS_DEV_SLOT` to a number from 1 to 9 for a separate copy with its own containers, data, hostnames and ports. Every script takes it. Slot 1 answers at `http://app.s1.localhost:3010`, with the interface on port 5183. Each slot adds 10 to every port. OpenCloud is the exception: its other slots start at 9510.
+
+```sh
+WS_DEV_SLOT=1 ./source.sh
+WS_DEV_SLOT=1 ./reset.sh
+```
+
+To build and run the app without the dev scripts:
 
 ```sh
 cd app
 cp .env.example .env    # then fill it in
 bun install
-bun run build
+bun run build           # type-checks, builds the pages, bundles the server
 bun run start
 ```
 
-Open `http://localhost:3000`. The first account created becomes the owner. After that, sign-up is closed unless you set `SIGNUP_OPEN=true`. Every account picks a handle, and the handle cannot be changed. An account made before handles existed is asked for one the next time it signs in.
+### Where things are
 
-`bun run start` runs in production mode and stops if `BETTER_AUTH_SECRET` is empty. While working on the code, use `bun run dev` and open `http://localhost:5173`. In that mode the app makes its own secret and keeps it in the data folder.
-
-| Setting | Default | What it is |
-| --- | --- | --- |
-| `PUBLIC_URL` | `http://localhost:3000` | The address people type to reach the app |
-| `BETTER_AUTH_SECRET` | None | Signs session cookies. Required in production, at least 32 characters |
-| `DATA_DIR` | `./data` | Folder for the SQLite file that holds accounts and sessions |
-| `PORT` | `3000` | Port the server listens on |
-| `SIGNUP_OPEN` | `false` | Set to `true` to let more people create accounts |
-| `MAIL_URL`, `FILES_URL`, `CHAT_URL`, `TASKS_URL` | Empty | Address of each backend. An empty one shows as not configured |
-| `MAIL_DOMAIN` | Hostname in `PUBLIC_URL` | The domain of the mailboxes. Must match the mail domain in Stalwart |
-| `CHAT_SERVER_NAME` | Hostname in `PUBLIC_URL` | The part after the colon in Matrix names. Must match Tuwunel's server name |
-| `CHAT_JWT_SECRET` | None | Shared with Tuwunel. Required in production when `CHAT_URL` is set, at least 32 characters |
-| `TASKS_OIDC_CLIENT_SECRET` | None | Shared with Vikunja. Required in production when `TASKS_URL` is set, at least 32 characters |
-
-The app keeps the credentials it holds for each backend in the same SQLite file, encrypted with a key made from `BETTER_AUTH_SECRET`. Keep that secret the same. The key that signs tokens for the backends is stored encrypted with it too, so a new secret stops sign-in to the backends until you empty the `jwks` table in that file and restart the app.
-
-To run it in Docker, build from the `app/` folder. The image runs as a non-root user and keeps its data in `/data`.
-
-```sh
-docker build -t workspace-app app
-docker run -d -p 3000:3000 -v workspace-data:/data --env-file app/.env workspace-app
-```
-
-## Try it all on one machine
-
-`deploy/dev/` runs the app and the four backends together, already set up for one login. You need Docker, `curl`, `openssl` and `jq`.
-
-```sh
-cd deploy/dev
-./up.sh       # build, start and set up everything
-./smoke.sh    # create two accounts and check all four backends know each one
-./reset.sh    # stop it and delete all its data
-```
-
-`up.sh` prints the app's address, `http://app.localhost:3000`. The stack starts empty, so the first account you create is the owner. Each service uses its usual port on this machine: 3000 for the app, then the four in the table above.
-
-### Work on the app
-
-`./source.sh` starts the same backends and runs the app from the code in `app/`, with no container for it. The server restarts and the page reloads when you save a file. It needs [Bun](https://bun.sh).
-
-```sh
-cd deploy/dev
-./source.sh   # prints two addresses; stop the app with Ctrl-C
-```
-
-Open the first address it prints, `http://app.localhost:5173`, for the interface. Use the second, `http://app.localhost:3000`, for `curl` and `./smoke.sh`. Accounts are the same ones `./up.sh` uses, so you can go back and forth between the two.
-
-### Several copies at once
-
-Set `WS_DEV_SLOT` to a number from 1 to 9 to get a separate copy: its own containers, data, secrets, hostnames and ports. Every script takes it.
-
-```sh
-WS_DEV_SLOT=1 ./source.sh
-WS_DEV_SLOT=1 ./smoke.sh
-WS_DEV_SLOT=1 ./reset.sh
-```
-
-Slot 1 answers at `http://app.s1.localhost:3010`, with the interface on port 5183. Each slot adds 10 to every port. OpenCloud is the exception: its other slots start at 9510.
-
-### Add a feature
-
-A feature has one folder on each side, and one line in each of two lists.
+A section has one file or folder on each side, and one line in each of two lists.
 
 | Part | File | Registered in |
 | --- | --- | --- |
 | Server routes, served under `/api/<name>` | `app/server/routes/<name>.ts`, which exports a Hono app | The `features` list in `app/server/index.ts` |
 | Page, shown at `/<name>` | `app/src/pages/<name>/index.tsx`, which exports the page | The `sections` list in `app/src/App.tsx` |
 
-Mail, calendar, files, chat and tasks already have both. A route reaches its backend as the signed-in person through `app/server/backends.ts`:
+A route reaches its backend as the signed-in person through `app/server/backends.ts`:
 
 ```ts
 routes.get("/projects", async (c) => {
@@ -182,10 +200,7 @@ routes.get("/projects", async (c) => {
 });
 ```
 
-## Where this is going
-
-1. **Phase one:** one app over the existing servers, with one login.
-2. **Later:** replace servers with built-in modules one at a time, starting with tasks, until the whole thing is a single program.
+Search (`app/server/routes/search.ts`) calls the other sections' routes inside the server with the cookie of the person asking, so a result is always something that person could have opened. A new source is one entry in its `sources` list. A page opens one exact item from its address, such as `/tasks?task=12`, with `useDeepLink` from `app/src/lib/nav.ts`.
 
 ## Licence
 

@@ -70,6 +70,15 @@ db.run(`CREATE TABLE IF NOT EXISTS doc_image_link (
 )`);
 db.run("CREATE INDEX IF NOT EXISTS doc_image_link_image ON doc_image_link (image_id)");
 
+// The words of each document, for search. Written by docs/rooms.ts a moment after the content changes.
+// `folded` is the same text in lower case, which is what a search looks through.
+db.run(`CREATE TABLE IF NOT EXISTS doc_text (
+  doc_id TEXT PRIMARY KEY REFERENCES doc (id) ON DELETE CASCADE,
+  body TEXT NOT NULL,
+  folded TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+)`);
+
 export const newId = () => crypto.getRandomValues(new Uint8Array(15)).toBase64({ alphabet: "base64url" });
 
 // ---- People. Read from the sign-in database, never written. ----

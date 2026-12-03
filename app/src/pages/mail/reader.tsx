@@ -8,11 +8,13 @@ import {
   ChevronDownIcon,
   ChevronUpIcon,
   DownloadIcon,
+  FolderPlusIcon,
   FileIcon,
   FolderInputIcon,
   ForwardIcon,
   ImageIcon,
   InboxIcon,
+  ListPlusIcon,
   MailIcon,
   OctagonAlertIcon,
   PencilIcon,
@@ -90,6 +92,28 @@ function HtmlBody({ message }: { message: Message }) {
 
 const names = (list: Person[], me: string) => list.map((p) => displayName(p, me)).join(", ");
 
+/** What a link to another section reports back: a line for the toast, and where to look. */
+export type Note = (text: string, extra?: { bad?: boolean; link?: { label: string; url: string } }) => void;
+
+async function send<T>(path: string, method: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, { method, headers: body === undefined ? undefined : { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }).catch(() => null);
+  const data = await res?.json().catch(() => null);
+  if (!res?.ok) throw new Error(typeof data?.error === "string" ? data.error : "That did not work. Try again.");
+  return data as T;
+}
+
+/** Makes a task in the person's inbox project, named after the message, whose notes lead back to the conversation. */
+async function addToTasks(message: Message, subject: string): Promise<number> {
+  const { projects } = await send<{ projects: { id: number; inbox: boolean; archived: boolean; permission: string }[] }>("/api/tasks/projects", "GET");
+  const project = projects.find((p) => p.inbox && !p.archived) ?? projects.find((p) => !p.archived && p.permission !== "read");
+  if (!project) throw new Error("There is no project to put the task in.");
+  const { task } = await send<{ task: { id: number } }>(`/api/tasks/projects/${project.id}/tasks`, "POST", { title: (subject || message.preview || "Mail to deal with").slice(0, 250) });
+  const from = message.from[0];
+  const notes = `From ${from?.name ? `${from.name} <${from.email}>` : (from?.email ?? "an unknown sender")}, ${longDate(message.date)}\n${location.origin}/mail?thread=${encodeURIComponent(message.threadId)}`;
+  await send(`/api/tasks/tasks/${task.id}`, "PATCH", { notes });
+  return task.id;
+}
+
 function MessageBlock({
   message,
   me,
@@ -97,6 +121,8 @@ function MessageBlock({
   onToggle,
   onReply,
   onEdit,
+  subject,
+  onNote,
 }: {
   message: Message;
   me: string;
@@ -104,8 +130,32 @@ function MessageBlock({
   onToggle: () => void;
   onReply: (message: Message, how: "reply" | "all" | "forward") => void;
   onEdit: (message: Message) => void;
+  /** The conversation's subject, for a task made from this message. */
+  subject: string;
+  onNote: Note;
 }) {
   const sender = displayName(message.from[0], me);
+  const [working, setWorking] = useState<string | null>(null);
+  const toTasks = async () => {
+    setWorking("task");
+    try {
+      const id = await addToTasks(message, subject);
+      onNote("Added to your tasks", { link: { label: "Open", url: `/tasks?task=${id}` } });
+    } catch (e) {
+      onNote((e as Error).message, { bad: true });
+    }
+    setWorking(null);
+  };
+  const toFiles = async (a: Message["attachments"][number]) => {
+    setWorking(a.blobId);
+    try {
+      const saved = await send<{ name: string }>("/api/files/from-mail", "POST", { blobId: a.blobId, name: a.name });
+      onNote(`Saved to My files as ${saved.name}`, { link: { label: "Show", url: `/files?file=${encodeURIComponent(saved.name)}` } });
+    } catch (e) {
+      onNote((e as Error).message, { bad: true });
+    }
+    setWorking(null);
+  };
   if (!open) {
     return (
       <button
@@ -163,7 +213,7 @@ function MessageBlock({
         {files.length > 0 && (
           <ul aria-label="Attachments" className="mt-1 flex flex-wrap gap-2">
             {files.map((a) => (
-              <li className="min-w-0 max-w-full" key={a.blobId}>
+              <li className="flex min-w-0 max-w-full items-center gap-1" key={a.blobId}>
                 <a
                   className="flex min-w-0 cursor-pointer items-center gap-2.5 rounded-xl border bg-card py-2 ps-2 pe-3 text-left shadow-xs/5 outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring"
                   download={a.name}
@@ -178,6 +228,11 @@ function MessageBlock({
                   </span>
                   <DownloadIcon aria-label="Download" className="ms-1 size-3.5 shrink-0 text-muted-foreground" />
                 </a>
+                <Tip label="Save to Files">
+                  <Button aria-label={`Save ${a.name} to Files`} disabled={working !== null} loading={working === a.blobId} onClick={() => toFiles(a)} size="icon-sm" variant="ghost">
+                    <FolderPlusIcon />
+                  </Button>
+                </Tip>
               </li>
             ))}
           </ul>
@@ -204,6 +259,10 @@ function MessageBlock({
                 <ForwardIcon />
                 Forward
               </Button>
+              <Button disabled={working !== null} loading={working === "task"} onClick={toTasks} size="sm" variant="outline">
+                <ListPlusIcon />
+                Add to tasks
+              </Button>
             </>
           )}
         </div>
@@ -225,6 +284,7 @@ export function Reader({
   onStep,
   onReply,
   onEdit,
+  onNote,
 }: {
   /** The open conversation, or null while it loads. */
   thread: Thread | null;
@@ -241,6 +301,7 @@ export function Reader({
   onStep: (delta: number) => void;
   onReply: (message: Message, how: "reply" | "all" | "forward") => void;
   onEdit: (message: Message) => void;
+  onNote: Note;
 }) {
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const scroller = useRef<HTMLDivElement>(null);
@@ -349,7 +410,7 @@ export function Reader({
                 const open = toggled[m.id] ?? (last || fresh.current.open.has(m.id));
                 return (
                   <div className={cn(i > 0 && "border-t pt-1")} key={m.id}>
-                    <MessageBlock me={me} message={m} onEdit={onEdit} onReply={onReply} onToggle={() => setToggled((t) => ({ ...t, [m.id]: !open }))} open={open} />
+                    <MessageBlock me={me} message={m} onEdit={onEdit} onNote={onNote} onReply={onReply} subject={thread.subject} onToggle={() => setToggled((t) => ({ ...t, [m.id]: !open }))} open={open} />
                   </div>
                 );
               })}

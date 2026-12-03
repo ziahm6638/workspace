@@ -35,34 +35,40 @@ sign_up() {
 identities() {
   curl -fsS -b "$work/$1.jar" "$APP/api/me/backends" | jq -r '.backends[] | "\(.id) \(.identity // ("none: " + .detail)) cached=\(.cached)"'
 }
-# check <letter> <handle> <cached>: every backend must name this user, with the expected cache state.
+# check <letter> <handle> [cached]: every backend must name this user. With "cached",
+# the app must also have answered from the credentials it stored.
 check() {
-  want="mail $2@$MAIL_DOMAIN cached=$3
-files $2 cached=$3
-chat @$2:$APP_HOST cached=$3
-tasks $2 cached=$3"
+  want="mail $2@$MAIL_DOMAIN
+files $2
+chat @$2:$APP_HOST
+tasks $2"
   got=$(identities "$1")
-  [ "$got" = "$want" ] || fail "user $2 expected:
+  [ "$(echo "$got" | sed 's/ cached=.*//')" = "$want" ] || fail "user $2 expected:
 $want
 got:
 $got"
+  if [ "${3:-}" = cached ] && echo "$got" | grep -qv 'cached=true$'; then
+    fail "user $2: the app signed in again instead of reusing its stored credentials:
+$got"
+  fi
   echo "$got" | sed "s/^/    /"
 }
 
 a=$(sign_up a)
 b=$(sign_up b)
 
-down=$(curl -fsS -b "$work/a.jar" "$APP/api/services" | jq -r '[.services[] | select(.up | not) | .id] | join(" ")')
+down=$(curl -fsS -b "$work/a.jar" "$APP/api/services" | jq -r '[.services[] | select(.configured and (.up | not)) | .id] | join(" ")')
 [ -z "$down" ] || fail "the app cannot reach: $down"
 echo "ok  the app reaches all four backends"
 [ "$a" != "$b" ] || fail "both accounts got the same handle"
 
 for user in "a $a" "b $b"; do
   set -- $user
-  echo "ok  $2, first call signs in to each backend:"
-  check "$1" "$2" false
-  echo "ok  $2, second call reuses the stored credentials:"
-  check "$1" "$2" true
+  # The accounts are made in the background at sign-up, so the first call may or may not be the one that signs in.
+  echo "ok  $2, every backend knows the account:"
+  check "$1" "$2"
+  echo "ok  $2, the next call reuses the stored credentials:"
+  check "$1" "$2" cached
 done
 
 # When the app is a container, restart it and check the stored credentials survived.
@@ -70,9 +76,9 @@ if [ -n "$(compose ps -q app 2>/dev/null)" ]; then
   compose restart app > /dev/null 2>&1
   until curl -fsS -o /dev/null "$APP/api/health" 2>/dev/null; do sleep 1; done
   echo "ok  $a, after restarting the app:"
-  check a "$a" true
+  check a "$a" cached
   echo "ok  $b, after restarting the app:"
-  check b "$b" true
+  check b "$b" cached
 else
   echo "--  the app runs from source here, so the restart check is skipped"
 fi

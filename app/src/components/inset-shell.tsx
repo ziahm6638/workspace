@@ -1,7 +1,7 @@
 // Adapted from the devl "Inset Shell" screen (https://devl.dev/screens/inset-shell, MIT).
 // The demo workspaces, projects and pages are removed, and navigation is driven by the app.
+// Its movement is plain CSS, so the animation library is not part of the first page load.
 
-import { AnimatePresence, LayoutGroup, MotionConfig, motion } from "motion/react";
 import {
   ChevronRightIcon,
   ChevronsUpDownIcon,
@@ -12,7 +12,7 @@ import {
   SettingsIcon,
   XIcon,
 } from "lucide-react";
-import { type ReactElement, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Breadcrumb, BreadcrumbLink, BreadcrumbList, BreadcrumbPage } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
@@ -24,6 +24,8 @@ export interface ShellNavItem {
   id: string;
   label: string;
   icon: LucideIcon;
+  /** A count shown beside the label, such as unread mail. Nothing is shown for 0. */
+  badge?: number;
 }
 
 export interface ShellUser {
@@ -46,9 +48,6 @@ export interface InsetShellProps {
   children?: ReactNode;
   className?: string;
 }
-
-const spring = { type: "spring", stiffness: 420, damping: 36 } as const;
-const widthSpring = { type: "spring", stiffness: 380, damping: 38 } as const;
 
 function SidebarRow({
   collapsed,
@@ -96,12 +95,10 @@ interface SidebarProps {
 }
 
 function SidebarBody({ collapsed, brand, nav, active, onNavigate, user, onSignOut, onClose }: SidebarProps) {
-  const pill = useId();
   const row =
     "group/row relative flex h-8 w-full cursor-pointer items-center gap-2.5 overflow-hidden rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
   return (
-    <LayoutGroup id={pill}>
       <div className="flex h-full min-h-0 flex-col whitespace-nowrap">
         <div className="flex items-center gap-1 p-2">
           <div className="flex h-11 min-w-0 flex-1 items-center gap-2.5 overflow-hidden px-1.5">
@@ -133,18 +130,23 @@ function SidebarBody({ collapsed, brand, nav, active, onNavigate, user, onSignOu
                       onClick={() => onNavigate(n.id)}
                       type="button"
                     >
-                      {on && (
-                        <motion.span
-                          className="absolute inset-0 rounded-lg bg-background shadow-xs/5 ring-1 ring-border dark:bg-accent dark:ring-0"
-                          layoutId="shell-nav-pill"
-                          transition={spring}
-                        />
-                      )}
+                      {on && <span className="absolute inset-0 rounded-lg bg-background shadow-xs/5 ring-1 ring-border dark:bg-accent dark:ring-0" />}
                       {!on && <span className="absolute inset-0 rounded-lg transition-colors group-hover/row:bg-accent" />}
                       <n.icon className="relative size-4 shrink-0" />
-                      <Label className="relative font-medium" collapsed={collapsed}>
+                      <Label className="relative flex-1 font-medium" collapsed={collapsed}>
                         {n.label}
                       </Label>
+                      {!!n.badge && (
+                        <span
+                          aria-label={`${n.badge} unread`}
+                          className={cn(
+                            "relative shrink-0 rounded-full bg-primary font-medium text-primary-foreground tabular-nums transition-all duration-200",
+                            collapsed ? "absolute top-1 right-1.5 size-2 text-[0px]" : "min-w-5 px-1.5 py-px text-center text-[11px]",
+                          )}
+                        >
+                          {n.badge > 99 ? "99+" : n.badge}
+                        </span>
+                      )}
                     </button>
                   )}
                 </SidebarRow>
@@ -188,7 +190,6 @@ function SidebarBody({ collapsed, brand, nav, active, onNavigate, user, onSignOu
           </Menu>
         </div>
       </div>
-    </LayoutGroup>
   );
 }
 
@@ -215,7 +216,6 @@ export function InsetShell({ brand, nav, active, onNavigate, user, onSignOut, ac
   };
 
   return (
-    <MotionConfig reducedMotion="user">
       <TooltipProvider delay={400}>
         <div
           className={cn("@container relative isolate flex h-dvh w-full overflow-hidden bg-sidebar text-foreground text-sm", className)}
@@ -223,44 +223,37 @@ export function InsetShell({ brand, nav, active, onNavigate, user, onSignOut, ac
             if (e.key === "Escape" && drawer) setDrawer(false);
           }}
         >
-          <motion.aside
-            animate={{ width: collapsed ? 56 : 248 }}
+          <aside
             aria-label="Sidebar"
-            className="hidden shrink-0 overflow-hidden @3xl:block"
-            initial={false}
-            transition={widthSpring}
+            className="hidden shrink-0 overflow-hidden transition-[width] duration-200 ease-out motion-reduce:transition-none @3xl:block"
+            style={{ width: collapsed ? 56 : 248 }}
           >
             <SidebarBody {...sidebarProps} collapsed={collapsed} />
-          </motion.aside>
+          </aside>
 
-          <AnimatePresence>
-            {drawer && (
-              <>
-                <motion.div
-                  animate={{ opacity: 1 }}
-                  aria-hidden
-                  className="absolute inset-0 z-40 bg-black/32 backdrop-blur-[1px] @3xl:hidden"
-                  exit={{ opacity: 0 }}
-                  initial={{ opacity: 0 }}
-                  onClick={() => setDrawer(false)}
-                />
-                <motion.div
-                  animate={{ x: 0 }}
-                  aria-label="Navigation"
-                  aria-modal="true"
-                  className="absolute inset-y-2 left-2 z-50 w-[272px] max-w-[calc(100%-3rem)] overflow-hidden rounded-2xl border bg-sidebar shadow-lg/10 outline-none @3xl:hidden"
-                  exit={{ x: "-110%" }}
-                  initial={{ x: "-110%" }}
-                  ref={drawerRef}
-                  role="dialog"
-                  tabIndex={-1}
-                  transition={spring}
-                >
-                  <SidebarBody {...sidebarProps} collapsed={false} onClose={() => setDrawer(false)} />
-                </motion.div>
-              </>
+          {/* The phone drawer stays in the page so it can slide; while closed it is out of reach of the keyboard and of screen readers. */}
+          <div
+            aria-hidden
+            className={cn(
+              "absolute inset-0 z-40 bg-black/32 backdrop-blur-[1px] transition-opacity duration-200 motion-reduce:transition-none @3xl:hidden",
+              drawer ? "opacity-100" : "pointer-events-none opacity-0",
             )}
-          </AnimatePresence>
+            onClick={() => setDrawer(false)}
+          />
+          <div
+            aria-label="Navigation"
+            aria-modal="true"
+            className={cn(
+              "absolute inset-y-2 left-2 z-50 w-[272px] max-w-[calc(100%-3rem)] overflow-hidden rounded-2xl border bg-sidebar shadow-lg/10 outline-none transition-[translate,visibility] duration-200 ease-out motion-reduce:transition-none @3xl:hidden",
+              drawer ? "visible translate-x-0" : "invisible -translate-x-[110%]",
+            )}
+            inert={!drawer}
+            ref={drawerRef}
+            role="dialog"
+            tabIndex={-1}
+          >
+            <SidebarBody {...sidebarProps} collapsed={false} onClose={() => setDrawer(false)} />
+          </div>
 
           <div className="flex min-w-0 flex-1 flex-col @3xl:py-2 @3xl:pe-2">
             <main className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background @3xl:rounded-2xl @3xl:border @3xl:shadow-xs/5">
@@ -319,6 +312,5 @@ export function InsetShell({ brand, nav, active, onNavigate, user, onSignOut, ac
           </div>
         </div>
       </TooltipProvider>
-    </MotionConfig>
   );
 }

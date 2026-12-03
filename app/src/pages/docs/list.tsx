@@ -1,6 +1,6 @@
 // The documents you own, the ones shared with you, and the trash.
 
-import { CopyIcon, EllipsisIcon, FilePlusIcon, FileTextIcon, PencilIcon, RotateCcwIcon, Trash2Icon, UsersIcon, XIcon } from "lucide-react";
+import { CopyIcon, EllipsisIcon, FilePlusIcon, FileTextIcon, LinkIcon, PencilIcon, RotateCcwIcon, Trash2Icon, UsersIcon, XIcon } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "@/components/ui/dialog";
@@ -71,13 +71,15 @@ function RenameDialog(props: { doc: DocInfo; onDone: () => void; onClose: () => 
   );
 }
 
-function DeleteDialog(props: { doc: DocInfo; onDone: () => void; onClose: () => void }) {
+/** Asks before deleting one trashed document for good, or with no `doc` everything in the trash. */
+function DeleteDialog(props: { doc: DocInfo | null; count?: number; onDone: () => void; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const remove = async () => {
     setBusy(true);
     try {
-      await api.remove(props.doc.id);
+      if (props.doc) await api.remove(props.doc.id);
+      else await api.emptyTrash();
       props.onDone();
       props.onClose();
     } catch (err) {
@@ -89,8 +91,12 @@ function DeleteDialog(props: { doc: DocInfo; onDone: () => void; onClose: () => 
     <Dialog onOpenChange={(open) => !open && props.onClose()} open>
       <DialogPopup className="sm:max-w-sm">
         <DialogHeader>
-          <DialogTitle>Delete “{props.doc.title}” for good?</DialogTitle>
-          <DialogDescription>The document, its history and its pictures are removed. This cannot be undone.</DialogDescription>
+          <DialogTitle>{props.doc ? `Delete “${props.doc.title}” for good?` : "Empty the trash?"}</DialogTitle>
+          <DialogDescription>
+            {props.doc
+              ? "The document, its history and its pictures are removed. This cannot be undone."
+              : `${props.count === 1 ? "The document in the trash is" : `All ${props.count} documents in the trash are`} removed, with their history and pictures. This cannot be undone.`}
+          </DialogDescription>
         </DialogHeader>
         {error && (
           <DialogPanel>
@@ -104,7 +110,7 @@ function DeleteDialog(props: { doc: DocInfo; onDone: () => void; onClose: () => 
             Cancel
           </Button>
           <Button loading={busy} onClick={remove} variant="destructive">
-            Delete for good
+            {props.doc ? "Delete for good" : "Empty trash"}
           </Button>
         </DialogFooter>
       </DialogPopup>
@@ -125,7 +131,8 @@ export function DocList(props: { user: PageProps["user"]; onOpen: (id: string) =
   const [failed, setFailed] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [dialog, setDialog] = useState<{ kind: "rename" | "delete" | "share"; doc: DocInfo } | null>(null);
+  const [dialog, setDialog] = useState<{ kind: "rename" | "delete" | "share"; doc: DocInfo } | { kind: "empty" } | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
 
   const load = useCallback(
     () =>
@@ -201,6 +208,21 @@ export function DocList(props: { user: PageProps["user"]; onOpen: (id: string) =
       {problem && (
         <p className="mt-3 rounded-lg bg-destructive/8 px-3 py-2 text-destructive-foreground text-sm" role="alert">
           {problem}
+        </p>
+      )}
+
+      {tab === "trash" && docs && docs.length > 0 && (
+        <div className="mt-3 flex flex-wrap items-center gap-3 text-muted-foreground text-sm">
+          <span className="min-w-0 flex-1 basis-48">Documents stay here until you delete them for good.</span>
+          <Button onClick={() => setDialog({ kind: "empty" })} size="sm" variant="destructive-outline">
+            <Trash2Icon />
+            Empty trash
+          </Button>
+        </div>
+      )}
+      {copied && (
+        <p className="mt-3 text-muted-foreground text-sm" role="status">
+          {copied}
         </p>
       )}
 
@@ -296,6 +318,19 @@ export function DocList(props: { user: PageProps["user"]; onOpen: (id: string) =
                             Rename
                           </MenuItem>
                         )}
+                        <MenuItem
+                          onClick={async () => {
+                            const done = await navigator.clipboard.writeText(`${location.origin}/docs/${doc.id}`).then(
+                              () => true,
+                              () => false,
+                            );
+                            setCopied(done ? `Link to “${doc.title}” copied. It opens for the people the document is shared with.` : "The link could not be copied.");
+                            setTimeout(() => setCopied(null), 5000);
+                          }}
+                        >
+                          <LinkIcon />
+                          Copy link
+                        </MenuItem>
                         <MenuItem onClick={() => act(() => api.duplicate(doc.id).then(() => setTab("mine")))}>
                           <CopyIcon />
                           Make a copy
@@ -330,6 +365,7 @@ export function DocList(props: { user: PageProps["user"]; onOpen: (id: string) =
 
       {dialog?.kind === "rename" && <RenameDialog doc={dialog.doc} onClose={() => setDialog(null)} onDone={load} />}
       {dialog?.kind === "delete" && <DeleteDialog doc={dialog.doc} onClose={() => setDialog(null)} onDone={load} />}
+      {dialog?.kind === "empty" && <DeleteDialog count={listing?.trash.length ?? 0} doc={null} onClose={() => setDialog(null)} onDone={load} />}
       {dialog?.kind === "share" && <ShareDialog id={dialog.doc.id} onChanged={load} onClose={() => setDialog(null)} title={dialog.doc.title} />}
     </div>
   );

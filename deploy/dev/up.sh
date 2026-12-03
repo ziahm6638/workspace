@@ -13,4 +13,5 @@ wait_for_backends
 
 echo
 echo "Slot $SLOT: the app is at $APP_URL"
+echo "Email the app sends is caught at $SINK_URL"
 echo "Create an account there, then run ./smoke.sh to check all four backends."
