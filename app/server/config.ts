@@ -10,12 +10,40 @@ export const publicUrl = url(env.PUBLIC_URL) ?? `http://localhost:${port}`;
 export const dataDir = resolve(env.DATA_DIR?.trim() || "./data");
 export const signupOpen = env.SIGNUP_OPEN === "true";
 
+// Handles become mailboxes on this domain and Matrix names on this server name.
+// Both default to the app's own hostname.
+const host = new URL(publicUrl).hostname;
+export const mailDomain = env.MAIL_DOMAIN?.trim().toLowerCase() || host;
+export const chatServerName = env.CHAT_SERVER_NAME?.trim().toLowerCase() || host;
+
 export const backends = [
   { id: "mail", name: "Stalwart", job: "Mail, calendar, contacts", url: url(env.MAIL_URL), probe: "/healthz/live" },
   { id: "files", name: "OpenCloud", job: "Files", url: url(env.FILES_URL), probe: "/.well-known/openid-configuration" },
   { id: "chat", name: "Tuwunel", job: "Chat", url: url(env.CHAT_URL), probe: "/_matrix/client/versions" },
   { id: "tasks", name: "Vikunja", job: "Tasks", url: url(env.TASKS_URL), probe: "/api/v1/info" },
 ];
+
+export type BackendId = "mail" | "files" | "chat" | "tasks";
+export const backendUrl = (id: BackendId) => backends.find((b) => b.id === id)?.url ?? null;
+
+// Secrets the app shares with a backend. Production needs each one whose backend has an address.
+function shared(name: string, needed: boolean): string | null {
+  const given = env[name]?.trim() || null;
+  if (given && given.length < 32) {
+    console.error(`${name} must be at least 32 characters. Generate one with: openssl rand -hex 32`);
+    process.exit(1);
+  }
+  if (!given && needed && production) {
+    console.error(`${name} is required in production. Generate one with: openssl rand -hex 32`);
+    process.exit(1);
+  }
+  return given;
+}
+
+/** Signs the short-lived tokens Tuwunel accepts as a login. Tuwunel holds the same value. */
+export const chatJwtSecret = shared("CHAT_JWT_SECRET", backendUrl("chat") !== null);
+/** The OpenID client secret Vikunja presents to this app. Vikunja holds the same value. */
+export const tasksOidcSecret = shared("TASKS_OIDC_CLIENT_SECRET", backendUrl("tasks") !== null);
 
 mkdirSync(dataDir, { recursive: true });
 
