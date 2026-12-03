@@ -28,6 +28,8 @@ const COMPACT_BYTES = 1024 * 1024;
 const CHECKPOINT_EVERY = 10 * 60_000;
 const KEEP_AUTO_CHECKPOINTS = 50;
 const SESSION_CHECK_EVERY = 60_000;
+/** How long after an edit the search text is written. */
+const INDEX_AFTER = 2000;
 
 const COLOURS = ["#e11d48", "#0284c7", "#7c3aed", "#059669", "#d97706", "#db2777", "#0d9488", "#4f46e5", "#ea580c", "#65a30d"];
 
@@ -58,6 +60,8 @@ interface Room {
   count: number;
   bytes: number;
   checkpointAt: number;
+  /** Set while the search text is waiting to be written again. */
+  indexing: ReturnType<typeof setTimeout> | null;
 }
 
 const rooms = new Map<string, Room>();
@@ -82,6 +86,7 @@ function load(id: string): Room | null {
     count: updates.length,
     bytes: updates.reduce((sum, u) => sum + u.data.length, 0),
     checkpointAt: row.checkpoint_at,
+    indexing: null,
   };
 }
 
@@ -112,10 +117,13 @@ function compact(room: Room) {
 /** Forgets a room nobody is in, after folding its updates into the snapshot. */
 function release(room: Room) {
   if (room.conns.size > 0 || rooms.get(room.id) !== room) return;
+  if (room.indexing) clearTimeout(room.indexing);
   if (docRow(room.id)) {
     checkpoint(room, null, null, true);
     compact(room);
+    if (room.indexing) indexText(room);
   }
+  room.indexing = null;
   rooms.delete(room.id);
   room.doc.free();
 }
@@ -129,7 +137,72 @@ function store(room: Room, update: Uint8Array) {
   room.bytes += update.length;
   if (now - room.checkpointAt >= CHECKPOINT_EVERY) checkpoint(room, null, null, true);
   if (room.count >= COMPACT_COUNT || room.bytes >= COMPACT_BYTES) compact(room);
+  // Typing arrives as many small updates, so the search text is written once things go quiet for a moment.
+  room.indexing ??= setTimeout(() => {
+    room.indexing = null;
+    if (rooms.get(room.id) === room && docRow(room.id)) indexText(room);
+  }, INDEX_AFTER);
 }
+
+// ---- Search text ----
+
+const MAX_INDEXED_CHARS = 2_000_000;
+
+/**
+ * The words of a document, one block per line. The editor keeps a document as a tree of
+ * nodes, each with a name, attributes and children, where a run of text is a string.
+ * Only children are read, so link addresses and picture names stay out.
+ */
+export function plainText(doc: LoroDoc): string {
+  const out: string[] = [];
+  let size = 0;
+  const walk = (node: unknown) => {
+    if (size > MAX_INDEXED_CHARS) return;
+    if (typeof node === "string") {
+      out.push(node);
+      size += node.length;
+    } else if (Array.isArray(node)) {
+      for (const child of node) walk(child);
+    } else if (node && typeof node === "object") {
+      const fields = node as Record<string, unknown>;
+      if (!("nodeName" in fields)) for (const value of Object.values(fields)) walk(value);
+      else if (Array.isArray(fields.children)) {
+        const before = out.length;
+        walk(fields.children);
+        // A node whose children are all text is one line.
+        if (out.length > before && fields.children.some((child) => typeof child === "string")) out.push("\n");
+      }
+    }
+  };
+  walk(doc.toJSON());
+  return out.join("").replace(/[ \t]+\n/g, "\n").replace(/\n{2,}/g, "\n").trim().slice(0, MAX_INDEXED_CHARS);
+}
+
+function indexText(room: Room) {
+  try {
+    const body = plainText(room.doc);
+    db.run(
+      `INSERT INTO doc_text (doc_id, body, folded, updated_at) VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT (doc_id) DO UPDATE SET body = ?2, folded = ?3, updated_at = ?4`,
+      [room.id, body, body.toLowerCase(), Date.now()],
+    );
+  } catch (error) {
+    console.error("Could not write the search text of a document:", error); // search is the only thing that suffers
+  }
+}
+
+/** Writes the search text of a document now. For one that got its content without a socket, such as a copy. */
+export const reindex = (docId: string) => using(docId, indexText);
+
+// Documents from before search existed are read once, a few at a time, after the server has started.
+function indexMissing() {
+  const rows = db
+    .query("SELECT id FROM doc WHERE id NOT IN (SELECT doc_id FROM doc_text) AND (snapshot IS NOT NULL OR id IN (SELECT doc_id FROM doc_update)) LIMIT 20")
+    .all() as { id: string }[];
+  for (const row of rows) reindex(row.id);
+  if (rows.length === 20) setTimeout(indexMissing, 200).unref();
+}
+setTimeout(indexMissing, 1000).unref();
 
 // ---- Checkpoints ----
 

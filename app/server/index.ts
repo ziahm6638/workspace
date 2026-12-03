@@ -29,6 +29,8 @@ const features: Record<string, Hono> = {
   accounts: (await import("./routes/accounts.ts")).default,
   meet: (await import("./routes/meet.ts")).default,
   docs: (await import("./routes/docs.ts")).default,
+  search: (await import("./routes/search.ts")).default,
+  home: (await import("./routes/home.ts")).default,
 };
 
 app.use(secureHeaders());

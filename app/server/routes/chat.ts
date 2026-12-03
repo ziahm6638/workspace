@@ -5,7 +5,7 @@ import { type BackendClient, chatFor } from "../backends.ts";
 import { devUiOrigin, publicUrl } from "../config.ts";
 import { toHtml } from "./chat/format.ts";
 import { INLINE_IMAGES, type Item, learnName, localpart, type MatrixEvent, nameOf, quote, type QuotedParent, setName, shape } from "./chat/shape.ts";
-import { needs, powerOf, SYNC_FILTER, type SyncBody, SyncState } from "./chat/sync.ts";
+import { type InviteRow, needs, powerOf, type RoomRow, SYNC_FILTER, type SyncBody, SyncState } from "./chat/sync.ts";
 
 // The chat feature's server routes, mounted at /api/chat by the list in ../index.ts.
 // Every route calls Tuwunel's Matrix client API as the signed-in user and answers
@@ -203,6 +203,84 @@ routes.get("/stream", async (c) => {
       clearInterval(ping);
     }
   });
+});
+
+// ---- Outside the chat page: unread counts and search -------------------------
+
+// The same filter as the page's, with fewer messages per room and no typing or receipts.
+const GLANCE_FILTER = JSON.stringify({
+  ...(JSON.parse(SYNC_FILTER) as Record<string, unknown>),
+  room: { timeline: { limit: 5, lazy_load_members: true }, state: { lazy_load_members: true }, ephemeral: { types: [] }, account_data: { types: [] } },
+});
+const glances = new Map<string, { at: number; value: Promise<{ rooms: RoomRow[]; invites: InviteRow[] }> }>();
+
+/** The user's rooms and invites as one sync from nothing reports them. Kept for a few seconds, since several parts of the app ask at once. */
+function glance(chat: BackendClient, me: string) {
+  const known = glances.get(chat.user.id);
+  if (known && Date.now() - known.at < 10_000) return known.value;
+  const value = (async () => {
+    const query = new URLSearchParams({ filter: GLANCE_FILTER, timeout: "0" });
+    const body = await mx<SyncBody>(chat, `${V3}/sync?${query}`, { signal: AbortSignal.timeout(15_000) });
+    const out = new SyncState(me).apply(body, { everything: true, quiet: true });
+    return { rooms: out.rooms, invites: out.invites ?? [] };
+  })();
+  if (glances.size > 2000) glances.clear();
+  glances.set(chat.user.id, { at: Date.now(), value });
+  value.catch(() => glances.delete(chat.user.id));
+  return value;
+}
+
+// What the sidebar badge and the home page show: how much is unread, and where.
+routes.get("/summary", async (c) => {
+  const chat = await chatFor(c);
+  const me = await whoami(chat);
+  const { rooms, invites } = await glance(chat, me.id);
+  const unread = rooms.filter((room) => room.unread > 0).sort((a, b) => b.ts - a.ts);
+  c.header("Cache-Control", "no-store");
+  return c.json({
+    unread: unread.reduce((sum, room) => sum + room.unread, 0),
+    invites: invites.length,
+    rooms: unread.slice(0, 6).map((room) => ({ id: room.id, name: room.name, kind: room.kind, unread: room.unread, last: room.last ? `${room.last.senderName}: ${room.last.text}` : "", ts: room.ts })),
+  });
+});
+
+// Conversations by name, and messages by their text. The chat server searches only rooms the user is in.
+routes.get("/search", async (c) => {
+  const chat = await chatFor(c);
+  const me = await whoami(chat);
+  const q = (c.req.query("q") ?? "").trim().slice(0, 100);
+  c.header("Cache-Control", "no-store");
+  if (q.length < 2) return c.json({ rooms: [], messages: [], messageSearch: true });
+  const { rooms } = await glance(chat, me.id);
+  const names = new Map(rooms.map((room) => [room.id, room.name]));
+  const needle = q.toLowerCase();
+  const matching = rooms
+    .filter((room) => room.name.toLowerCase().includes(needle) || room.topic.toLowerCase().includes(needle))
+    .sort((a, b) => b.ts - a.ts)
+    .slice(0, 6)
+    .map((room) => ({ id: room.id, name: room.name, kind: room.kind, topic: room.topic, ts: room.ts }));
+
+  interface Hit {
+    result?: MatrixEvent & { room_id?: string };
+  }
+  let messages: { roomId: string; room: string; eventId: string; sender: string; text: string; ts: number }[] = [];
+  let messageSearch = true;
+  try {
+    const found = await mx<{ search_categories?: { room_events?: { results?: Hit[] } } }>(chat, `${V3}/search`, {
+      body: { search_categories: { room_events: { search_term: q, keys: ["content.body"], order_by: "recent", filter: { limit: 8 } } } },
+      signal: AbortSignal.timeout(8000),
+    });
+    messages = (found.search_categories?.room_events?.results ?? []).flatMap((hit) => {
+      const event = hit.result;
+      const body = event?.content?.body;
+      if (!event?.event_id || !event.room_id || !event.sender || typeof body !== "string" || !names.has(event.room_id)) return [];
+      return [{ roomId: event.room_id, room: names.get(event.room_id)!, eventId: event.event_id, sender: nameOf(event.sender), text: body.replace(/\s+/g, " ").slice(0, 200), ts: event.origin_server_ts ?? 0 }];
+    });
+  } catch {
+    // Not every Matrix server has message search. The names above still stand.
+    messageSearch = false;
+  }
+  return c.json({ rooms: matching, messages, messageSearch });
 });
 
 // ---- Profile ----------------------------------------------------------------

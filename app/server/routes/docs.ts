@@ -10,7 +10,7 @@ import { getBunServer } from "hono/bun";
 import { HTTPException } from "hono/http-exception";
 import { currentUser } from "../backends.ts";
 import { devUiOrigin, docsImageMaxMb, publicUrl } from "../config.ts";
-import { accessChanged, addCheckpoint, contentAt, restore, type SocketData, snapshotOf, titleChanged } from "../docs/rooms.ts";
+import { accessChanged, addCheckpoint, contentAt, reindex, restore, type SocketData, snapshotOf, titleChanged } from "../docs/rooms.ts";
 import {
   type DocRow,
   db,
@@ -154,6 +154,42 @@ routes.get("/people", async (c) => {
   return c.json({ people: findPeople(q, user.id).map(({ handle, name }) => ({ handle, name })) });
 });
 
+// Documents the person may open whose title or text contains `q`, most recently changed first.
+// The text comes from the table docs/rooms.ts keeps up to date; access is part of the query itself.
+routes.get("/search", async (c) => {
+  const user = await me(c);
+  const q = (c.req.query("q") ?? "").trim().toLowerCase().slice(0, 100);
+  if (q.length < 2) return c.json({ docs: [] });
+  const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+  const rows = db
+    .query(
+      `SELECT ${DOC}, t.body AS body, (d.owner_id = ?1) AS own FROM doc d LEFT JOIN doc_text t ON t.doc_id = d.id
+       WHERE d.trashed_at IS NULL
+         AND (d.owner_id = ?1 OR EXISTS (SELECT 1 FROM doc_share s WHERE s.doc_id = d.id AND s.user_id = ?1))
+         AND (lower(d.title) LIKE ?2 ESCAPE '\\' OR t.folded LIKE ?2 ESCAPE '\\')
+       ORDER BY d.updated_at DESC LIMIT 12`,
+    )
+    .all(user.id, like) as (DocRow & { body: string | null; own: number })[];
+  return c.json({
+    docs: rows.map((row) => {
+      const body = row.body ?? "";
+      const at = body.toLowerCase().indexOf(q);
+      const from = Math.max(0, at - 40);
+      // The line around the first match, or the start of the document when only the title matched.
+      const snippet = (at < 0 ? body.slice(0, 120) : `${from > 0 ? "…" : ""}${body.slice(from, at + q.length + 80)}`).replace(/\s+/g, " ").trim();
+      return { id: row.id, title: row.title, snippet, updatedAt: iso(row.updated_at), owner: row.own ? null : (personById(row.owner_id)?.name ?? null) };
+    }),
+  });
+});
+
+// Throws away everything in the person's trash, for good.
+routes.delete("/trash", async (c) => {
+  const user = await me(c);
+  const done = db.run("DELETE FROM doc WHERE owner_id = ? AND trashed_at IS NOT NULL", [user.id]);
+  dropUnusedImages();
+  return c.json({ deleted: done.changes });
+});
+
 // ---- Pictures ----
 
 /** The kinds of picture accepted, told apart by their first bytes and never by what the browser claims. */
@@ -244,6 +280,7 @@ routes.post("/:id/duplicate", async (c) => {
   const snapshot = snapshotOf(doc.id);
   const id = create(user, `Copy of ${doc.title}`.slice(0, 200), snapshot);
   db.run("INSERT INTO doc_image_link (doc_id, image_id) SELECT ?, image_id FROM doc_image_link WHERE doc_id = ?", [id, doc.id]);
+  reindex(id);
   return c.json(shape(docRow(id)!, "owner", 0), 201);
 });
 

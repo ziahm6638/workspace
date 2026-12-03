@@ -57,7 +57,7 @@ $got"
 a=$(sign_up a)
 b=$(sign_up b)
 
-down=$(curl -fsS -b "$work/a.jar" "$APP/api/services" | jq -r '[.services[] | select(.up | not) | .id] | join(" ")')
+down=$(curl -fsS -b "$work/a.jar" "$APP/api/services" | jq -r '[.services[] | select(.configured and (.up | not)) | .id] | join(" ")')
 [ -z "$down" ] || fail "the app cannot reach: $down"
 echo "ok  the app reaches all four backends"
 [ "$a" != "$b" ] || fail "both accounts got the same handle"

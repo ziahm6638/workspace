@@ -14,6 +14,7 @@ import { HTTPException } from "hono/http-exception";
 import { type BackendClient, filesFor } from "../backends.ts";
 import { devUiOrigin, publicUrl } from "../config.ts";
 import { open, seal } from "../vault.ts";
+import mail from "./mail.ts";
 
 const routes = new Hono();
 
@@ -259,6 +260,19 @@ routes.get("/folders", async (c) => {
   return c.json({ path: base, parent: parts.length ? pathOf(parts.slice(0, -1)) : null, folders: folders.sort(byName) });
 });
 
+/** Asks OpenCloud's search index, and keeps to one space whatever else the index knows about. */
+async function find(files: BackendClient, root: string, pattern: string) {
+  const body = `<?xml version="1.0"?><oc:search-files xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><oc:search><oc:pattern>${escapeXml(
+    pattern,
+  )}</oc:pattern><oc:limit>100</oc:limit></oc:search><d:prop><oc:fileid/><oc:name/><oc:size/><d:getcontentlength/><d:getlastmodified/><d:resourcetype/><oc:permissions/></d:prop></oc:search-files>`;
+  const res = check(await files(dav(root), { method: "REPORT", headers: { "content-type": "application/xml" }, body, signal: AbortSignal.timeout(20_000) }));
+  return entriesOf(await res.text())
+    .filter((entry) => entry.prop("oc:fileid").startsWith(`${root}!`) && entry.href.length > 0)
+    .map((entry) => ({ ...itemOf(entry, pathOf(entry.href)), folderPath: pathOf(entry.href.slice(0, -1)) }));
+}
+
+// Files and folders by name. This server's index holds names only: OpenCloud reads inside files
+// only when it is run with a text extractor, which the stock setup does not have.
 routes.get("/search", async (c) => {
   const files = await filesFor(c);
   const root = rootOf(c.req.query("root"));
@@ -268,15 +282,16 @@ routes.get("/search", async (c) => {
     .trim()
     .slice(0, 100);
   if (words.length < 2) return c.json({ items: [] });
-  const body = `<?xml version="1.0"?><oc:search-files xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><oc:search><oc:pattern>${escapeXml(
-    `name:"*${words}*"`,
-  )}</oc:pattern><oc:limit>100</oc:limit></oc:search><d:prop><oc:fileid/><oc:name/><oc:size/><d:getcontentlength/><d:getlastmodified/><d:resourcetype/><oc:permissions/></d:prop></oc:search-files>`;
-  const res = check(await files(dav(root), { method: "REPORT", headers: { "content-type": "application/xml" }, body, signal: AbortSignal.timeout(20_000) }));
-  const items = entriesOf(await res.text())
-    // Keep to this space, whatever else the search index knows about.
-    .filter((entry) => entry.prop("oc:fileid").startsWith(`${root}!`) && entry.href.length > 0)
-    .map((entry) => ({ ...itemOf(entry, pathOf(entry.href)), folderPath: pathOf(entry.href.slice(0, -1)) }));
-  return c.json({ items: sortItems(items, "name", false) });
+  return c.json({ items: sortItems(await find(files, root, `name:"*${words}*"`), "name", false) });
+});
+
+// The files of the personal space changed in the last 30 days, newest first.
+routes.get("/recent", async (c) => {
+  const files = await filesFor(c);
+  const root = rootOf(c.req.query("root"));
+  const items = (await find(files, root, 'mtime:"last 30 days"')).filter((item) => item.kind === "file");
+  items.sort((a, b) => (b.modified ?? "").localeCompare(a.modified ?? ""));
+  return c.json({ items: items.slice(0, 8) });
 });
 
 // ---- Change things ----
@@ -447,6 +462,27 @@ routes.patch("/upload", async (c) => {
   return c.json({ offset: Number(res.headers.get("upload-offset")) || offset + piece.byteLength });
 });
 
+// Copies one mail attachment into the top of My files. The attachment is read through the mail
+// routes with the person's own cookie, so it has to be one they can open.
+const MAX_ATTACHMENT = 30 * 1024 * 1024;
+routes.post("/from-mail", async (c) => {
+  const files = await filesFor(c);
+  const body = await jsonBody(c);
+  const blobId = typeof body.blobId === "string" && /^[A-Za-z0-9_-]{1,255}$/.test(body.blobId) ? body.blobId : refuse(400, "That attachment is not valid.");
+  const wanted = nameOf(typeof body.name === "string" ? body.name.replace(/[/\\\u0000-\u001f]/g, "_") : "attachment");
+  const got = await mail.request(`/blob/${blobId}/${encodeURIComponent(wanted)}`, { headers: { cookie: c.req.header("cookie") ?? "" } });
+  if (got.status === 404) refuse(404, "That attachment is not here any more.");
+  if (!got.ok) refuse(502, "The mail server did not send the attachment.");
+  const bytes = new Uint8Array(await got.arrayBuffer());
+  if (bytes.byteLength > MAX_ATTACHMENT) refuse(413, "That attachment is too large to copy.");
+  const drives = ((await check(await files("/graph/v1.0/me/drives")).json()) as { value?: Drive[] }).value ?? [];
+  const root = drives.find((d) => d.driveType === "personal")?.id ?? refuse(502, "The file server has no personal space for this account.");
+  const [, ...children] = await propfind(files, dav(root), 1);
+  const name = freeName(wanted, new Set(children.map((e) => e.prop("oc:name").toLowerCase())));
+  check(await files(dav(root, [name]), { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: bytes, signal: AbortSignal.timeout(SLOW) }));
+  return c.json({ root, path: name, name }, 201);
+});
+
 // ---- Download and preview ----
 
 // mode=download  always saved as a file.
@@ -564,11 +600,11 @@ routes.post("/shares", async (c) => {
   if (body.role !== "view" && body.role !== "edit") refuse(400, "Pick view or edit.");
   if (handle === files.user.handle.toLowerCase()) refuse(400, "That is your own handle.");
 
-  // OpenCloud learns of an account the first time its owner opens Files.
+  // The app makes each person's OpenCloud account when they sign up, so a handle OpenCloud does not know is nobody's.
   const found = await files(`/graph/v1.0/users/${encodeURIComponent(handle)}`);
   if (found.status === 404) {
     found.body?.cancel().catch(() => {});
-    refuse(404, `Nobody called ${handle} has opened Files yet. They need to open it once before you can share with them.`);
+    refuse(404, `Nobody here has the handle ${handle}.`);
   }
   const person = (await check(found).json()) as { id?: string; onPremisesSamAccountName?: string };
   if (!person.id || person.onPremisesSamAccountName?.toLowerCase() !== handle) refuse(404, `Nobody called ${handle} was found.`);

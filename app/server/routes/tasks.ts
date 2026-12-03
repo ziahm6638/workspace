@@ -139,6 +139,8 @@ function htmlToText(html: string): string {
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
+/** True when a description holds more than paragraphs and line breaks: lists, bold, links and so on. */
+const isFormatted = (html: string) => /<(?!\/?(p|br)\b)[a-z]/i.test(html);
 function textToHtml(text: string): string {
   const escape = (line: string) => line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const trimmed = text.trim();
@@ -319,6 +321,20 @@ routes.get("/my", async (c) => {
   return c.json({ groups, total: groups.reduce((n, g) => n + g.tasks.length, 0), truncated: open.truncated, inboxId: inbox });
 });
 
+// Tasks whose title or notes contain `q`, open ones first, from every project the user can open.
+routes.get("/search", async (c) => {
+  const tasks = await tasksFor(c);
+  const q = (c.req.query("q") ?? "").trim().slice(0, 100);
+  if (q.length < 2) return c.json({ tasks: [] });
+  const [projects, found] = await Promise.all([
+    loadProjects(tasks),
+    call<VTask[] | null>(tasks, `/tasks?s=${encodeURIComponent(q)}&sort_by=done&sort_by=id&order_by=asc&order_by=desc&per_page=20`),
+  ]);
+  const byId = new Map(projects.map((p) => [p.shaped.id, p.shaped]));
+  const now = Date.now();
+  return c.json({ tasks: (found ?? []).filter((t) => byId.has(t.project_id)).map((t) => shapeTask(t, byId.get(t.project_id), now)) });
+});
+
 // One project's tasks: open ones in the project's own order, or done ones, newest first.
 routes.get("/projects/:id/tasks", async (c) => {
   const tasks = await tasksFor(c);
@@ -353,6 +369,8 @@ async function taskDetail(tasks: BackendClient, task: VTask) {
   return {
     ...shapeTask(task, project, Date.now()),
     notes: htmlToText(task.description ?? ""),
+    /** The notes carry formatting this page cannot show, made in another client. Editing them here saves plain text. */
+    notesFormatted: isFormatted(task.description ?? ""),
     created: task.created,
     createdBy: person(task.created_by),
     doneAt: task.done && task.done_at !== NO_DATE ? task.done_at : null,
@@ -390,6 +408,9 @@ routes.patch("/tasks/:id", async (c) => {
   }
   if (Object.keys(change).length === 0) fail(400, "Nothing to change.");
   const current = await call<VTask>(tasks, `/tasks/${id}`);
+  // The page edits notes as plain text. Notes that read the same as before were not edited, so
+  // what Vikunja holds is kept, with any formatting made in another client.
+  if (change.description !== undefined && htmlToText(current.description ?? "") === htmlToText(change.description)) delete change.description;
   const saved = await call<VTask>(tasks, `/tasks/${id}`, { method: "POST", body: { ...current, ...change } });
   return c.json({ task: await taskDetail(tasks, { ...saved, created_by: saved.created_by ?? current.created_by }) });
 });
@@ -440,7 +461,7 @@ routes.put("/projects/:id/members/:handle", async (c) => {
   if (added.status === 409) {
     await call(tasks, `/projects/${id}/users/${encodeURIComponent(handle)}`, { method: "POST", body: { permission } });
   } else if (!added.ok) {
-    if (added.status === 404) fail(404, "No one here has that handle. They need to have signed in once.");
+    if (added.status === 404) fail(404, "No one here has that handle.");
     if (added.status === 403) fail(403, "Only someone who manages the project can share it.");
     fail(502, "The tasks server could not share the project.");
   }
