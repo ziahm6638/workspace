@@ -1,0 +1,81 @@
+# The four backend servers for phase one. Copy .env.example to .env and fill it in first.
+# Put a reverse proxy with TLS in front, one hostname per service.
+services:
+  mail:
+    # Stalwart: mail, calendar, contacts. First start opens a setup wizard on port 8080.
+    # See https://stalw.art/docs/install/platform/docker
+    image: stalwartlabs/stalwart:v1
+    init: true
+    restart: unless-stopped
+    environment:
+      STALWART_PUBLIC_URL: https://${MAIL_HOST}
+    ports:
+      - "127.0.0.1:8080:8080"
+      # Open these on a host with a public IP when you want real mail delivery:
+      # - "25:25"
+      # - "465:465"
+      # - "993:993"
+    volumes:
+      - mail-etc:/etc/stalwart
+      - mail-data:/var/lib/stalwart
+
+  files:
+    # OpenCloud: file storage and sharing. No database; files stay plain files.
+    image: opencloudeu/opencloud-rolling:latest
+    restart: unless-stopped
+    entrypoint: /bin/sh
+    command: ["-c", "opencloud init --insecure true || true; exec opencloud server"]
+    environment:
+      OC_URL: https://${FILES_HOST}
+      OC_INSECURE: "true"
+      PROXY_TLS: "false"
+      PROXY_HTTP_ADDR: 0.0.0.0:9200
+      IDM_CREATE_DEMO_USERS: "false"
+      IDM_ADMIN_PASSWORD: ${FILES_ADMIN_PASSWORD}
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - files-etc:/etc/opencloud
+      - files-data:/var/lib/opencloud
+
+  chat:
+    # Tuwunel: a Matrix server. The server name cannot be changed later.
+    image: ghcr.io/matrix-construct/tuwunel:latest
+    restart: unless-stopped
+    environment:
+      TUWUNEL_SERVER_NAME: ${CHAT_HOST}
+      TUWUNEL_DATABASE_PATH: /var/lib/tuwunel/db
+      TUWUNEL_ADDRESS: 0.0.0.0
+      TUWUNEL_PORT: "8008"
+      TUWUNEL_ALLOW_REGISTRATION: "true"
+      TUWUNEL_REGISTRATION_TOKEN: ${CHAT_REGISTRATION_TOKEN}
+      TUWUNEL_ALLOW_FEDERATION: "false"
+    ports:
+      - "127.0.0.1:8008:8008"
+    volumes:
+      - chat-data:/var/lib/tuwunel
+
+  tasks:
+    # Vikunja: tasks and projects, on SQLite.
+    image: vikunja/vikunja:latest
+    restart: unless-stopped
+    environment:
+      VIKUNJA_SERVICE_PUBLICURL: https://${TASKS_HOST}/
+      VIKUNJA_DATABASE_TYPE: sqlite
+      VIKUNJA_DATABASE_PATH: /db/vikunja.db
+      VIKUNJA_SERVICE_JWTSECRET: ${TASKS_JWT_SECRET}
+      VIKUNJA_SERVICE_ENABLEREGISTRATION: "false"
+    ports:
+      - "127.0.0.1:3456:3456"
+    volumes:
+      - tasks-files:/app/vikunja/files
+      - tasks-db:/db
+
+volumes:
+  mail-etc:
+  mail-data:
+  files-etc:
+  files-data:
+  chat-data:
+  tasks-files:
+  tasks-db:
