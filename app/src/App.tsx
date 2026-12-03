@@ -17,6 +17,7 @@ import { SignIn, type SignInMode, type SignInResult } from "@/components/sign-in
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { authClient } from "@/lib/auth-client";
+import { ChooseHandle } from "@/pages/choose-handle";
 import { Home } from "@/pages/home";
 import { NotConnected } from "@/pages/not-connected";
 import { SampleNote } from "@/pages/sample-note";
@@ -90,7 +91,7 @@ function Loading() {
 }
 
 function SignInPage() {
-  const [setup, setSetup] = useState<{ signupAllowed: boolean; firstRun: boolean } | null>(null);
+  const [setup, setSetup] = useState<{ signupAllowed: boolean; firstRun: boolean; mailDomain?: string } | null>(null);
   const [mode, setMode] = useState<SignInMode>("sign-in");
 
   useEffect(() => {
@@ -103,8 +104,8 @@ function SignInPage() {
       .catch(() => setSetup({ signupAllowed: false, firstRun: false }));
   }, []);
 
-  const submit = async (values: { name: string; email: string; password: string }): Promise<SignInResult> => {
-    if (!values.email || !values.password || (mode === "sign-up" && !values.name)) {
+  const submit = async (values: { name: string; handle: string; email: string; password: string }): Promise<SignInResult> => {
+    if (!values.email || !values.password || (mode === "sign-up" && !(values.name && values.handle))) {
       return { ok: false, error: "Fill in every field." };
     }
     const { error } =
@@ -130,6 +131,7 @@ function SignInPage() {
         <ThemeToggle />
       </div>
       <SignIn
+        mailDomain={setup.mailDomain}
         mode={mode}
         note={note}
         onSubmit={submit}
@@ -149,7 +151,18 @@ export function App() {
   if (session.isPending) return <div className="h-dvh bg-background" />;
   if (!session.data) return <SignInPage />;
 
-  const { name, email } = session.data.user;
+  const { name, email, handle } = session.data.user;
+  // Accounts made before handles existed choose one before anything else.
+  if (!handle) {
+    return (
+      <div className="relative">
+        <div className="absolute top-3 right-3">
+          <ThemeToggle />
+        </div>
+        <ChooseHandle onDone={() => session.refetch()} onSignOut={() => authClient.signOut()} product={PRODUCT} />
+      </div>
+    );
+  }
   const initials = name
     .split(/\s+/)
     .map((part) => part[0])

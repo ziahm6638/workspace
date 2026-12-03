@@ -1,6 +1,6 @@
 // Adapted from the devl "Sign In" screen (https://devl.dev/screens/sign-in, MIT).
 // Passkey, SSO and password reset are removed until the server supports them,
-// and the same form creates an account when sign-up is allowed.
+// and the same form creates an account, with its handle, when sign-up is allowed.
 
 import { CheckIcon, EyeIcon, EyeOffIcon } from "lucide-react";
 import { motion, useAnimationControls, useReducedMotion } from "motion/react";
@@ -19,17 +19,46 @@ export interface SignInProps {
   mode: SignInMode;
   /** Shown under the heading. */
   note: string;
-  onSubmit: (values: { name: string; email: string; password: string }) => Promise<SignInResult>;
+  /** New accounts get the mailbox handle@mailDomain. */
+  mailDomain?: string;
+  onSubmit: (values: { name: string; handle: string; email: string; password: string }) => Promise<SignInResult>;
   /** Called by the link under the form. Leave it out to hide the link. */
   onSwitchMode?: () => void;
   className?: string;
 }
 
-export function SignIn({ product, mode, note, onSubmit, onSwitchMode, className }: SignInProps) {
+/** The handle input, shared with the page that asks older accounts for one. */
+export function HandleField(props: { id: string; value: string; onChange: (value: string) => void; mailDomain?: string; disabled?: boolean }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <Label htmlFor={props.id}>Handle</Label>
+      <Input
+        aria-describedby={`${props.id}-hint`}
+        autoCapitalize="none"
+        autoComplete="username"
+        disabled={props.disabled}
+        id={props.id}
+        maxLength={30}
+        onChange={(event) => props.onChange(event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
+        spellCheck={false}
+        type="text"
+        value={props.value}
+      />
+      <p className="text-muted-foreground text-xs" id={`${props.id}-hint`}>
+        Your name in mail, chat, files and tasks
+        {props.mailDomain && `, and your address: ${props.value || "handle"}@${props.mailDomain}`}. It cannot be changed
+        later.
+      </p>
+    </div>
+  );
+}
+
+export function SignIn({ product, mode, note, mailDomain, onSubmit, onSwitchMode, className }: SignInProps) {
   const id = useId();
   const reduce = useReducedMotion();
   const shake = useAnimationControls();
   const [name, setName] = useState("");
+  const [handle, setHandle] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [reveal, setReveal] = useState(false);
@@ -43,7 +72,7 @@ export function SignIn({ product, mode, note, onSubmit, onSwitchMode, className 
     if (busy || done) return;
     setError(null);
     setBusy(true);
-    const result = await onSubmit({ name: name.trim(), email: email.trim(), password });
+    const result = await onSubmit({ name: name.trim(), handle, email: email.trim(), password });
     setBusy(false);
     if (result.ok) {
       setDone(true);
@@ -77,6 +106,9 @@ export function SignIn({ product, mode, note, onSubmit, onSwitchMode, className 
                 value={name}
               />
             </div>
+          )}
+          {creating && (
+            <HandleField disabled={done} id={`${id}-handle`} mailDomain={mailDomain} onChange={setHandle} value={handle} />
           )}
           <div className="flex flex-col gap-2">
             <Label htmlFor={`${id}-email`}>Email</Label>

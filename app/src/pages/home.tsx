@@ -14,8 +14,15 @@ interface ServiceStatus {
   detail: string;
 }
 
+interface BackendIdentity {
+  id: string;
+  identity: string | null;
+  detail: string;
+}
+
 export function Home({ name }: { name: string }) {
   const [services, setServices] = useState<ServiceStatus[] | null>(null);
+  const [identities, setIdentities] = useState<BackendIdentity[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(true);
 
@@ -32,11 +39,20 @@ export function Home({ name }: { name: string }) {
     setBusy(false);
   }, []);
 
+  // Asks each backend who it thinks this user is. The first time, this also creates the account there.
+  const identify = useCallback(async () => {
+    try {
+      const res = await fetch("/api/me/backends");
+      if (res.ok) setIdentities((await res.json()).backends);
+    } catch {}
+  }, []);
+
   useEffect(() => {
     load();
+    identify();
     const timer = setInterval(load, 30_000);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [load, identify]);
 
   const down = services?.filter((s) => s.configured && !s.up).length ?? 0;
   const unset = services?.filter((s) => !s.configured).length ?? 0;
@@ -64,7 +80,15 @@ export function Home({ name }: { name: string }) {
           <h2 className="font-medium" id="servers-heading">
             Backend servers
           </h2>
-          <Button loading={busy && services !== null} onClick={load} size="sm" variant="outline">
+          <Button
+            loading={busy && services !== null}
+            onClick={() => {
+              load();
+              identify();
+            }}
+            size="sm"
+            variant="outline"
+          >
             <RefreshCwIcon />
             Check again
           </Button>
@@ -78,24 +102,39 @@ export function Home({ name }: { name: string }) {
 
         <ul className="divide-y rounded-xl border bg-card">
           {services
-            ? services.map((s) => (
-                <li className="flex items-center gap-3 px-4 py-3" key={s.id}>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium">{s.name}</div>
-                    <div className="truncate text-muted-foreground text-xs">
-                      {s.job}
-                      {s.version && ` · ${s.version}`}
+            ? services.map((s) => {
+                const who = s.up ? identities?.find((i) => i.id === s.id) : undefined;
+                return (
+                  <li className="flex items-center gap-3 px-4 py-3" key={s.id}>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium">{s.name}</div>
+                      <div className="truncate text-muted-foreground text-xs">
+                        {s.job}
+                        {s.version && ` · ${s.version}`}
+                      </div>
+                      {who && (
+                        <div className="mt-0.5 truncate text-xs">
+                          {who.identity ? (
+                            <>
+                              <span className="text-muted-foreground">Signed in as </span>
+                              {who.identity}
+                            </>
+                          ) : (
+                            <span className="text-destructive-foreground">Not signed in · {who.detail}</span>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                  {!s.configured ? (
-                    <Badge variant="outline">Not configured</Badge>
-                  ) : s.up ? (
-                    <Badge variant="success">Up</Badge>
-                  ) : (
-                    <Badge variant="error">Down · {s.detail}</Badge>
-                  )}
-                </li>
-              ))
+                    {!s.configured ? (
+                      <Badge variant="outline">Not configured</Badge>
+                    ) : s.up ? (
+                      <Badge variant="success">Up</Badge>
+                    ) : (
+                      <Badge variant="error">Down · {s.detail}</Badge>
+                    )}
+                  </li>
+                );
+              })
             : !failed &&
               [0, 1, 2, 3].map((i) => (
                 <li className="flex items-center gap-3 px-4 py-3" key={i}>
