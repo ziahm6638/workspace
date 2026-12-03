@@ -97,7 +97,7 @@ function userIdFrom(value: unknown, server: string): string {
   const typed = typeof value === "string" ? value.trim().toLowerCase() : "";
   const handle = typed.replace(/^@/, "").split(":")[0] ?? "";
   const given = typed.includes(":") ? typed.slice(typed.indexOf(":") + 1) : server;
-  if (!HANDLE.test(handle)) return fail(400, "Enter a handle, such as @sam.");
+  if (!HANDLE.test(handle)) return fail(400, "Enter a handle.");
   if (given !== server) return fail(400, `Only people on ${server} can be reached.`);
   return `@${handle}:${server}`;
 }
