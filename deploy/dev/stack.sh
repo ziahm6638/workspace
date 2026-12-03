@@ -26,6 +26,10 @@ MAIL_PORT=$((8080 + SLOT * 10))
 if [ "$SLOT" = 0 ]; then FILES_PORT=9200; else FILES_PORT=$((9500 + SLOT * 10)); fi
 CHAT_PORT=$((8008 + SLOT * 10))
 TASKS_PORT=$((3456 + SLOT * 10))
+# LiveKit, for Meet: its HTTP port, then one TCP and one UDP port that carry the calls.
+MEET_PORT=$((7880 + SLOT * 10))
+MEET_RTC_TCP_PORT=$((MEET_PORT + 1))
+MEET_RTC_UDP_PORT=$((MEET_PORT + 2))
 APP_URL=http://$APP_HOST:$APP_PORT
 UI_URL=http://$APP_HOST:$UI_PORT
 MAIL_URL=http://mail.$domain:$MAIL_PORT
@@ -36,6 +40,11 @@ MAIL_HOST=mail.$domain
 FILES_HOST=files.$domain
 CHAT_HOST=chat.$domain
 TASKS_HOST=tasks.$domain
+MEET_HOST=meet.$domain
+# What the app reads. The key and secret are the fixed pair LiveKit's development mode uses.
+LIVEKIT_URL=ws://$MEET_HOST:$MEET_PORT
+LIVEKIT_API_KEY=devkey
+LIVEKIT_API_SECRET=secret
 MAIL_DOMAIN=workspace.$domain
 # The slot's secrets and the app's database live here, outside git.
 SLOT_DIR=$PWD/.slots/$SLOT
@@ -142,4 +151,5 @@ wait_for_backends() {
   wait_for "$FILES_URL/.well-known/openid-configuration"
   wait_for "$CHAT_URL/_matrix/client/versions"
   wait_for "$TASKS_URL/api/v1/info"
+  wait_for "http://$MEET_HOST:$MEET_PORT"
 }
