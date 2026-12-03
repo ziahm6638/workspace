@@ -9,6 +9,7 @@ import {
   type LucideIcon,
   MenuIcon,
   PanelLeftIcon,
+  SettingsIcon,
   XIcon,
 } from "lucide-react";
 import { type ReactElement, type ReactNode, useEffect, useId, useRef, useState } from "react";
@@ -173,6 +174,12 @@ function SidebarBody({ collapsed, brand, nav, active, onNavigate, user, onSignOu
                 <div className="truncate text-muted-foreground text-xs">{user.email}</div>
               </div>
               <MenuSeparator />
+              {nav.some((n) => n.id === "settings") && (
+                <MenuItem onClick={() => onNavigate("settings")}>
+                  <SettingsIcon />
+                  Settings
+                </MenuItem>
+              )}
               <MenuItem onClick={onSignOut}>
                 <LogOutIcon />
                 Sign out

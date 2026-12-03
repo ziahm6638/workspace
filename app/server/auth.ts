@@ -60,20 +60,25 @@ export const RESET_LINK_MINUTES = 30;
 export const CLIENT_IP_HEADER = "x-workspace-client-ip";
 
 /**
- * Called when a signed-in person makes a request, at most once a minute per session.
+ * Called whenever a signed-in person's session is read, so it has to be cheap.
  * broker.ts uses it to create the person's backend accounts ahead of first use.
  */
 export const events: { seen: ((user: { id: string; handle?: string | null }, headers: Headers) => void) | null } = { seen: null };
 
 const touched = new Map<string, number>();
 function seen(sessionId: string, user: { id: string; handle?: string | null }, headers: Headers) {
-  const now = Date.now();
-  if (now - (touched.get(sessionId) ?? 0) < 60_000) return;
-  if (touched.size > 10_000) touched.clear();
-  touched.set(sessionId, now);
-  db.run("UPDATE session SET lastUsedAt = ? WHERE id = ?", [now, sessionId]);
-  db.run("UPDATE user SET lastSeenAt = ? WHERE id = ?", [now, user.id]);
-  events.seen?.(user, headers);
+  try {
+    events.seen?.(user, headers);
+    // When each session and person was last here, written at most once a minute.
+    const now = Date.now();
+    if (now - (touched.get(sessionId) ?? 0) < 60_000) return;
+    if (touched.size > 10_000) touched.clear();
+    touched.set(sessionId, now);
+    db.run("UPDATE session SET lastUsedAt = ? WHERE id = ?", [now, sessionId]);
+    db.run("UPDATE user SET lastSeenAt = ? WHERE id = ?", [now, user.id]);
+  } catch (error) {
+    console.error("Could not note that a session was used:", error); // never a reason to fail the request
+  }
 }
 
 /** Gives an account its handle once. Used for accounts made before handles existed. */
@@ -240,6 +245,9 @@ export const auth = betterAuth({
         // A handle is set once, through claimHandle, and never changed here.
         before: async (user) => {
           if ("handle" in user) throw new APIError("BAD_REQUEST", { message: "A handle cannot be changed." });
+          if ("name" in user && (typeof user.name !== "string" || !user.name.trim() || user.name.length > 80)) {
+            throw new APIError("BAD_REQUEST", { message: "A name is 1 to 80 characters." });
+          }
         },
       },
     },

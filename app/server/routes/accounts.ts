@@ -11,7 +11,7 @@ import { type Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { auth, db, invitation, RESET_LINK_MINUTES, resetLinkFor } from "../auth.ts";
 import { forgetCredentials } from "../broker.ts";
-import { clientIp } from "../client-ip.ts";
+import { clientHeaders, clientIp } from "../client-ip.ts";
 import { devUiOrigin, mailDomain, publicUrl, rateLimited } from "../config.ts";
 import { MailError, mailConfigured, PRODUCT, sendMail } from "../mailer.ts";
 
@@ -447,7 +447,11 @@ routes.post("/invite/accept", async (c) => {
   let res: Response;
   try {
     res = await invitation.run({ email: row.email }, () =>
-      auth.api.signUpEmail({ body: { name, email, password: input.password as string, handle: input.handle as string }, asResponse: true }),
+      auth.api.signUpEmail({
+        body: { name, email, password: input.password as string, handle: input.handle as string },
+        headers: clientHeaders(c), // so the new session records its device and address
+        asResponse: true,
+      }),
     );
   } catch (error) {
     release();

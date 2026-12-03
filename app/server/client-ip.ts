@@ -24,6 +24,15 @@ export function clientIp(c: Context): string | null {
   return forwarded || peer;
 }
 
+/** The request's headers with the address above added, for calling Better Auth as a function. */
+export function clientHeaders(c: Context): Headers {
+  const headers = new Headers(c.req.raw.headers);
+  const ip = clientIp(c);
+  if (ip) headers.set(CLIENT_IP_HEADER, ip);
+  else headers.delete(CLIENT_IP_HEADER);
+  return headers;
+}
+
 /** The request, with the address above in the one header Better Auth is told to read. Whatever the visitor put there is replaced. */
 export function withClientIp(c: Context): Request {
   const request = new Request(c.req.raw);

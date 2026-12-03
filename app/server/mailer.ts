@@ -26,7 +26,10 @@ const transport = smtp
   : null;
 
 export async function sendMail(message: { to: string; subject: string; text: string }): Promise<void> {
-  if (!transport || !smtp) throw new MailError("This server is not set up to send email.");
+  if (!transport || !smtp) {
+    console.error(`Email to ${message.to} was not sent: SMTP_HOST and SMTP_FROM are not set.`);
+    throw new MailError("This server is not set up to send email.");
+  }
   try {
     await transport.sendMail({ from: smtp.from, ...message });
   } catch (error) {

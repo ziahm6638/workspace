@@ -8,10 +8,11 @@ import {
   MailIcon,
   MessageSquareIcon,
   MoonIcon,
+  SettingsIcon,
   SunIcon,
   VideoIcon,
 } from "lucide-react";
-import { type ComponentType, type LazyExoticComponent, lazy, Suspense, useEffect, useState } from "react";
+import { type ComponentType, type LazyExoticComponent, lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 import { InsetShell } from "@/components/inset-shell";
 import { SignIn, type SignInMode, type SignInResult } from "@/components/sign-in";
 import { Button } from "@/components/ui/button";
@@ -40,7 +41,25 @@ const sections: Section[] = [
   { id: "tasks", label: "Tasks", icon: CheckSquareIcon, page: lazy(() => import("@/pages/tasks")) },
   { id: "docs", label: "Docs", icon: FileTextIcon, page: lazy(() => import("@/pages/docs")) },
   { id: "meet", label: "Meet", icon: VideoIcon, page: lazy(() => import("@/pages/meet")) },
+  { id: "settings", label: "Settings", icon: SettingsIcon, page: lazy(() => import("@/pages/accounts")) },
 ];
+
+// Pages for people who are not signed in yet: /reset-password and /invite, and the steps around sign-in.
+const ResetPassword = lazy(() => import("@/pages/accounts/screens").then((m) => ({ default: m.ResetPassword })));
+const AcceptInvite = lazy(() => import("@/pages/accounts/screens").then((m) => ({ default: m.AcceptInvite })));
+const ForgotPassword = lazy(() => import("@/pages/accounts/screens").then((m) => ({ default: m.ForgotPassword })));
+const TwoFactorCode = lazy(() => import("@/pages/accounts/screens").then((m) => ({ default: m.TwoFactorCode })));
+
+function Bare({ children }: { children: ReactNode }) {
+  return (
+    <div className="relative">
+      <div className="absolute top-3 right-3">
+        <ThemeToggle />
+      </div>
+      <Suspense fallback={<div className="h-dvh bg-background" />}>{children}</Suspense>
+    </div>
+  );
+}
 
 const sectionFromPath = () => {
   const id = location.pathname.split("/")[1] || "home";
@@ -86,8 +105,11 @@ function Loading() {
   );
 }
 
-function SignInPage() {
-  const [setup, setSetup] = useState<{ signupAllowed: boolean; firstRun: boolean; mailDomain?: string } | null>(null);
+type SignInStep = "form" | "forgot" | "code";
+
+// `step` lives in App: this page is taken down and put back whenever the session is read again.
+function SignInPage({ step, setStep }: { step: SignInStep; setStep: (step: SignInStep) => void }) {
+  const [setup, setSetup] = useState<{ signupAllowed: boolean; firstRun: boolean; mailDomain?: string; email?: boolean } | null>(null);
   const [mode, setMode] = useState<SignInMode>("sign-in");
 
   useEffect(() => {
@@ -104,15 +126,32 @@ function SignInPage() {
     if (!values.email || !values.password || (mode === "sign-up" && !(values.name && values.handle))) {
       return { ok: false, error: "Fill in every field." };
     }
-    const { error } =
+    const { data, error } =
       mode === "sign-up"
         ? await authClient.signUp.email(values)
         : await authClient.signIn.email({ email: values.email, password: values.password });
+    // An account with two-factor on is asked for its code before it is signed in.
+    if (data && "twoFactorRedirect" in data && data.twoFactorRedirect) setStep("code");
     if (!error) return { ok: true };
+    if (error.status === 429) return { ok: false, error: "Too many tries. Wait a minute and try again." };
     return { ok: false, error: error.message || "That did not work. Try again." };
   };
 
   if (!setup) return <div className="h-dvh bg-background" />;
+  if (step === "forgot") {
+    return (
+      <Bare>
+        <ForgotPassword emailConfigured={setup.email === true} onBack={() => setStep("form")} />
+      </Bare>
+    );
+  }
+  if (step === "code") {
+    return (
+      <Bare>
+        <TwoFactorCode onBack={() => setStep("form")} />
+      </Bare>
+    );
+  }
 
   const note =
     mode === "sign-in"
@@ -130,6 +169,7 @@ function SignInPage() {
         mailDomain={setup.mailDomain}
         mode={mode}
         note={note}
+        onForgot={() => setStep("forgot")}
         onSubmit={submit}
         onSwitchMode={setup.signupAllowed ? () => setMode(mode === "sign-in" ? "sign-up" : "sign-in") : undefined}
         product={PRODUCT}
@@ -141,9 +181,24 @@ function SignInPage() {
 export function App() {
   const session = authClient.useSession();
   const [active, go] = useSection();
+  const [signInStep, setSignInStep] = useState<SignInStep>("form");
 
   if (session.isPending) return <div className="h-dvh bg-background" />;
-  if (!session.data) return <SignInPage />;
+  if (location.pathname === "/reset-password") {
+    return (
+      <Bare>
+        <ResetPassword />
+      </Bare>
+    );
+  }
+  if (location.pathname === "/invite") {
+    return (
+      <Bare>
+        <AcceptInvite product={PRODUCT} signedInAs={session.data?.user.name} />
+      </Bare>
+    );
+  }
+  if (!session.data) return <SignInPage setStep={setSignInStep} step={signInStep} />;
 
   const { name, email, handle } = session.data.user;
   // Accounts made before handles existed choose one before anything else.

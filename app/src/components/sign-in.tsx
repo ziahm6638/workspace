@@ -1,6 +1,6 @@
 // Adapted from the devl "Sign In" screen (https://devl.dev/screens/sign-in, MIT).
-// Passkey, SSO and password reset are removed until the server supports them,
-// and the same form creates an account, with its handle, when sign-up is allowed.
+// Passkey and SSO are removed until the server supports them, and the same form
+// creates an account, with its handle, when sign-up is allowed.
 
 import { CheckIcon, EyeIcon, EyeOffIcon } from "lucide-react";
 import { motion, useAnimationControls, useReducedMotion } from "motion/react";
@@ -24,6 +24,8 @@ export interface SignInProps {
   onSubmit: (values: { name: string; handle: string; email: string; password: string }) => Promise<SignInResult>;
   /** Called by the link under the form. Leave it out to hide the link. */
   onSwitchMode?: () => void;
+  /** Called by "Forgot password?" beside the password field. Leave it out to hide the link. */
+  onForgot?: () => void;
   className?: string;
 }
 
@@ -53,7 +55,7 @@ export function HandleField(props: { id: string; value: string; onChange: (value
   );
 }
 
-export function SignIn({ product, mode, note, mailDomain, onSubmit, onSwitchMode, className }: SignInProps) {
+export function SignIn({ product, mode, note, mailDomain, onSubmit, onSwitchMode, onForgot, className }: SignInProps) {
   const id = useId();
   const reduce = useReducedMotion();
   const shake = useAnimationControls();
@@ -123,7 +125,18 @@ export function SignIn({ product, mode, note, mailDomain, onSubmit, onSwitchMode
             />
           </div>
           <motion.div animate={shake} className="flex flex-col gap-2">
-            <Label htmlFor={`${id}-password`}>Password</Label>
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor={`${id}-password`}>Password</Label>
+              {onForgot && !creating && (
+                <button
+                  className="cursor-pointer rounded-sm text-muted-foreground text-xs underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={onForgot}
+                  type="button"
+                >
+                  Forgot password?
+                </button>
+              )}
+            </div>
             <InputGroup>
               <InputGroupInput
                 aria-describedby={error ? `${id}-error` : creating ? `${id}-hint` : undefined}
