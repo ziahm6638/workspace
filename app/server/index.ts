@@ -8,7 +8,9 @@ import { oauthProviderAuthServerMetadata, oauthProviderOpenIdConfigMetadata } fr
 import { auth, claimHandle, signupAllowed, userCount } from "./auth.ts";
 import { currentUser } from "./backends.ts";
 import { BrokerError, identifyAll } from "./broker.ts";
+import { mailConfigured } from "./mailer.ts";
 import { backendUrl, chatServerName, devUiOrigin, mailDomain, port, publicUrl } from "./config.ts";
+import { withClientIp } from "./client-ip.ts";
 import { checkServices } from "./services.ts";
 
 // The built server sits in dist/ beside client/. Run from source, it sits in server/.
@@ -24,6 +26,7 @@ const features: Record<string, Hono> = {
   files: (await import("./routes/files.ts")).default,
   chat: (await import("./routes/chat.ts")).default,
   tasks: (await import("./routes/tasks.ts")).default,
+  accounts: (await import("./routes/accounts.ts")).default,
 };
 
 app.use(secureHeaders());
@@ -41,7 +44,7 @@ app.onError((error, c) => {
 app.get("/api/health", (c) => c.json({ ok: true }));
 
 // Tells the sign-in page whether to offer account creation. The rule itself is enforced in auth.ts.
-app.get("/api/setup", (c) => c.json({ signupAllowed: signupAllowed(), firstRun: userCount() === 0, mailDomain }));
+app.get("/api/setup", (c) => c.json({ signupAllowed: signupAllowed(), firstRun: userCount() === 0, mailDomain, email: mailConfigured }));
 
 // The backends read these to learn where this server's sign-in endpoints and keys are.
 const openidConfig = oauthProviderOpenIdConfigMetadata(auth);
@@ -50,7 +53,7 @@ app.get("/api/auth/.well-known/openid-configuration", (c) => openidConfig(c.req.
 app.get("/api/auth/.well-known/oauth-authorization-server", (c) => authServerConfig(c.req.raw));
 app.get("/.well-known/oauth-authorization-server/api/auth", (c) => authServerConfig(c.req.raw));
 
-app.all("/api/auth/*", (c) => auth.handler(c.req.raw));
+app.all("/api/auth/*", (c) => auth.handler(withClientIp(c)));
 
 // Matrix names end in this server's hostname, so Matrix clients ask here where the chat server is.
 const chatUrl = backendUrl("chat");

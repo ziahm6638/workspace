@@ -1,12 +1,14 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Database } from "bun:sqlite";
 import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { betterAuth } from "better-auth";
-import { APIError } from "better-auth/api";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { getMigrations } from "better-auth/db/migration";
-import { jwt } from "better-auth/plugins";
-import { backendUrl, dataDir, devUiOrigin, publicUrl, secret, signupOpen, tasksOidcSecret } from "./config.ts";
+import { jwt, twoFactor } from "better-auth/plugins";
+import { backendUrl, dataDir, devUiOrigin, publicUrl, rateLimited, secret, signupOpen, tasksOidcSecret } from "./config.ts";
+import { PRODUCT, sendMailLater } from "./mailer.ts";
 import { derive, sha256 } from "./vault.ts";
 
 const file = join(dataDir, "auth.sqlite");
@@ -39,7 +41,39 @@ export function handleProblem(handle: unknown): string | null {
   }
   if (RESERVED.has(handle)) return "That handle is reserved.";
   if (db.query("SELECT 1 FROM user WHERE handle = ?").get(handle)) return "That handle is taken.";
+  // A deleted account's handle still names its mailbox, files, chats and tasks on the backends.
+  if (db.query("SELECT 1 FROM retired_handle WHERE handle = ?").get(handle)) return "That handle is taken.";
   return null;
+}
+
+// The handles of deleted accounts. Nobody can take one and inherit what its owner left on the backends.
+db.run("CREATE TABLE IF NOT EXISTS retired_handle (handle TEXT PRIMARY KEY, retired_at INTEGER NOT NULL)");
+
+/** Set while an invitation is being accepted, so the sign-up it makes is let through. `email` is the invited address, when the invitation names one. */
+export const invitation = new AsyncLocalStorage<{ email: string | null }>();
+/** Set while an owner or admin makes a reset link for someone. The link is handed back instead of being emailed. */
+export const resetLinkFor = new AsyncLocalStorage<{ link?: string }>();
+/** How long a password reset link works. It also stops working once used. */
+export const RESET_LINK_MINUTES = 30;
+
+/** The address a rate limit counts by. index.ts sets this header itself on every request it passes to Better Auth. */
+export const CLIENT_IP_HEADER = "x-workspace-client-ip";
+
+/**
+ * Called when a signed-in person makes a request, at most once a minute per session.
+ * broker.ts uses it to create the person's backend accounts ahead of first use.
+ */
+export const events: { seen: ((user: { id: string; handle?: string | null }, headers: Headers) => void) | null } = { seen: null };
+
+const touched = new Map<string, number>();
+function seen(sessionId: string, user: { id: string; handle?: string | null }, headers: Headers) {
+  const now = Date.now();
+  if (now - (touched.get(sessionId) ?? 0) < 60_000) return;
+  if (touched.size > 10_000) touched.clear();
+  touched.set(sessionId, now);
+  db.run("UPDATE session SET lastUsedAt = ? WHERE id = ?", [now, sessionId]);
+  db.run("UPDATE user SET lastSeenAt = ? WHERE id = ?", [now, user.id]);
+  events.seen?.(user, headers);
 }
 
 /** Gives an account its handle once. Used for accounts made before handles existed. */
@@ -88,18 +122,81 @@ export const auth = betterAuth({
   secret,
   database: db,
   trustedOrigins: devUiOrigin ? [devUiOrigin] : [],
-  emailAndPassword: { enabled: true, minPasswordLength: 10 },
+  appName: PRODUCT, // the name an authenticator app shows
+  emailAndPassword: {
+    enabled: true,
+    minPasswordLength: 10,
+    resetPasswordTokenExpiresIn: RESET_LINK_MINUTES * 60,
+    revokeSessionsOnPasswordReset: true,
+    // The token rides in the part of the address after "#", which is never sent to a server or kept in its logs.
+    sendResetPassword: async ({ user, token }) => {
+      const link = `${publicUrl}/reset-password#${token}`;
+      const asked = resetLinkFor.getStore();
+      if (asked) {
+        asked.link = link;
+        return;
+      }
+      // Not awaited: the answer must take the same time whether or not the address has an account.
+      sendMailLater({
+        to: user.email,
+        subject: `Reset your ${PRODUCT} password`,
+        text: [
+          `Someone asked to reset the password of your ${PRODUCT} account. If that was you, open this link and choose a new one:`,
+          link,
+          `The link works once, for ${RESET_LINK_MINUTES} minutes. If you did not ask for it, ignore this email and your password stays as it is.`,
+        ].join("\n\n"),
+      });
+    },
+  },
   user: {
     additionalFields: {
       role: { type: "string", required: false, defaultValue: "member", input: false },
       handle: { type: "string", required: false },
+      disabled: { type: "boolean", required: false, defaultValue: false, input: false },
+      // Milliseconds since 1970. Written by seen() above.
+      lastSeenAt: { type: "number", required: false, input: false, returned: false },
     },
   },
-  advanced: { useSecureCookies: publicUrl.startsWith("https://") },
+  session: { additionalFields: { lastUsedAt: { type: "number", required: false, input: false, returned: false } } },
+  advanced: {
+    useSecureCookies: publicUrl.startsWith("https://"),
+    ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
+  },
+  // Counted per address, in memory. The defaults allow three sign-in attempts every
+  // ten seconds; these are slower, which suits a server with a handful of people.
+  rateLimit: {
+    enabled: rateLimited,
+    customRules: {
+      "/sign-in/email": { window: 60, max: 10 },
+      "/sign-up/email": { window: 60, max: 5 },
+      "/request-password-reset": { window: 300, max: 3 },
+      "/reset-password": { window: 60, max: 5 },
+      "/change-password": { window: 60, max: 5 },
+      "/two-factor/*": { window: 60, max: 6 },
+    },
+  },
+  hooks: {
+    after: createAuthMiddleware(async (ctx) => {
+      if (ctx.path === "/get-session") {
+        const got = ctx.context.returned as { session?: { id?: string }; user?: { id: string; handle?: string | null } } | null;
+        if (got?.session?.id && got.user && ctx.headers) seen(got.session.id, got.user, ctx.headers);
+        return;
+      }
+      // Sign-up and sign-in. The session cookie is on its way out, so it is read from the response.
+      const made = ctx.context.newSession;
+      const cookie = ctx.context.responseHeaders
+        ?.getSetCookie()
+        .map((line) => line.split(";")[0])
+        .join("; ");
+      if (made && cookie) seen(made.session.id, made.user, new Headers({ cookie }));
+    }),
+  },
   disabledPaths: ["/token"], // the jwt plugin's own session-token route; only the OAuth endpoints issue tokens
   plugins: [
     // RS256 because every backend's OpenID library accepts it.
     jwt({ disableSettingJwtHeader: true, jwks: { keyPairConfig: { alg: "RS256" } } }),
+    // Codes from an authenticator app, with recovery codes. Each person turns it on for themselves.
+    twoFactor(),
     oauthProvider({
       loginPage: "/",
       consentPage: "/",
@@ -113,13 +210,26 @@ export const auth = betterAuth({
     }),
   ],
   databaseHooks: {
+    session: {
+      create: {
+        // Every way of signing in ends here, so this is where a disabled account is stopped.
+        before: async (session) => {
+          const user = db.query<{ disabled: number | null }, [string]>("SELECT disabled FROM user WHERE id = ?").get(session.userId);
+          if (user?.disabled) throw new APIError("FORBIDDEN", { message: "This account is disabled." });
+        },
+      },
+    },
     user: {
       create: {
         // Runs for every new user, whichever endpoint created it.
         before: async (user) => {
           const first = userCount() === 0;
-          if (!first && !signupOpen) {
+          const invited = invitation.getStore();
+          if (!first && !signupOpen && !invited) {
             throw new APIError("FORBIDDEN", { message: "Sign-up is closed on this server." });
+          }
+          if (invited?.email && invited.email !== user.email.toLowerCase()) {
+            throw new APIError("FORBIDDEN", { message: "This invitation is for another email address." });
           }
           const problem = handleProblem((user as { handle?: unknown }).handle);
           if (problem) throw new APIError("BAD_REQUEST", { message: problem });

@@ -47,6 +47,28 @@ export const chatJwtSecret = shared("CHAT_JWT_SECRET", backendUrl("chat") !== nu
 /** The OpenID client secret Vikunja presents to this app. Vikunja holds the same value. */
 export const tasksOidcSecret = shared("TASKS_OIDC_CLIENT_SECRET", backendUrl("tasks") !== null);
 
+// Outgoing email, for password resets and invitations. It is on when both
+// SMTP_HOST and SMTP_FROM are set. Port 465 is TLS from the first byte; any
+// other port upgrades with STARTTLS unless SMTP_STARTTLS=false.
+const smtpHost = env.SMTP_HOST?.trim();
+const smtpFrom = env.SMTP_FROM?.trim();
+if (smtpHost && !smtpFrom) console.error("SMTP_HOST is set without SMTP_FROM, so the app sends no email.");
+export const smtp =
+  smtpHost && smtpFrom
+    ? {
+        host: smtpHost,
+        port: Number(env.SMTP_PORT) || 587,
+        from: smtpFrom,
+        user: env.SMTP_USER?.trim() || null,
+        pass: env.SMTP_PASS || null,
+        startTls: env.SMTP_STARTTLS !== "false",
+        rejectUnauthorized: env.SMTP_TLS_REJECT_UNAUTHORIZED !== "false",
+      }
+    : null;
+
+/** Sign-in limits are on in production. RATE_LIMIT=true turns them on elsewhere, to try them. */
+export const rateLimited = production || env.RATE_LIMIT === "true";
+
 mkdirSync(dataDir, { recursive: true });
 
 // Production must be given a secret. Outside production one is generated once

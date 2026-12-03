@@ -8,10 +8,12 @@
 //   chat         Tuwunel accepts a login token signed with a secret it shares
 //                with the app, and returns a Matrix access token.
 //
-// Every backend creates the account the first time it sees the handle.
+// Every backend creates the account the first time it sees the handle. So that
+// a new person can be mailed, invited and shared with straight away, the broker
+// signs them in to every backend as soon as they have a handle (ensureAccounts).
 
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { auth, brokerClient, db, MAIL_SCOPES, tasksClient } from "./auth.ts";
+import { auth, brokerClient, db, events, MAIL_SCOPES, tasksClient } from "./auth.ts";
 import { type BackendId, backends, backendUrl, chatJwtSecret, publicUrl, tasksOidcSecret } from "./config.ts";
 import { open, seal } from "./vault.ts";
 
@@ -20,6 +22,14 @@ db.run(`CREATE TABLE IF NOT EXISTS backend_credential (
   backend TEXT NOT NULL,
   sealed TEXT NOT NULL,
   expires_at INTEGER,
+  PRIMARY KEY (user_id, backend)
+)`);
+
+// The backends that have answered as this person at least once, which is when the account exists there.
+db.run(`CREATE TABLE IF NOT EXISTS backend_account (
+  user_id TEXT NOT NULL,
+  backend TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, backend)
 )`);
 
@@ -202,6 +212,7 @@ async function identify(id: BackendId, user: BrokerUser, headers: Headers): Prom
     if (!res.ok) return { id, identity: null, cached, detail: `The backend answered HTTP ${res.status}.` };
     const name = whoami[id].name((await res.json()) as Record<string, unknown>);
     if (typeof name !== "string" || !name) return { id, identity: null, cached, detail: "The backend did not say who this is." };
+    db.run("INSERT OR IGNORE INTO backend_account (user_id, backend, created_at) VALUES (?, ?, ?)", [user.id, id, Date.now()]);
     return { id, identity: name, cached, detail: "Signed in" };
   } catch (error) {
     const known = error instanceof BrokerError;
@@ -213,4 +224,45 @@ async function identify(id: BackendId, user: BrokerUser, headers: Headers): Prom
 
 export function identifyAll(user: BrokerUser, headers: Headers): Promise<BackendIdentity[]> {
   return Promise.all(backends.map((b) => identify(b.id as BackendId, user, headers)));
+}
+
+const configured = backends.filter((b) => b.url).map((b) => b.id as BackendId);
+const complete = new Set<string>();
+const lastTry = new Map<string, number>();
+const hasAccount = db.query<{ backend: string }, [string]>("SELECT backend FROM backend_account WHERE user_id = ?");
+
+/**
+ * Signs the person in to every backend that has not seen them yet, in the background, so their
+ * accounts exist before they open each section. A backend that fails is tried again on a later
+ * request, at most twice a minute. `headers` must carry the person's session cookie.
+ */
+export function ensureAccounts(user: { id: string; handle?: string | null }, headers: Headers): void {
+  const { id, handle } = user;
+  if (!handle || complete.has(id)) return;
+  const have = new Set(hasAccount.all(id).map((row) => row.backend));
+  const missing = configured.filter((backend) => !have.has(backend));
+  if (!missing.length) {
+    complete.add(id);
+    return;
+  }
+  const now = Date.now();
+  if (now - (lastTry.get(id) ?? 0) < 30_000) return;
+  lastTry.set(id, now);
+  for (const backend of missing) {
+    identify(backend, { id, handle }, headers).then((result) => {
+      if (!result.identity) console.error(`Could not create the ${backend} account of ${handle} yet: ${result.detail}`);
+    });
+  }
+}
+events.seen = ensureAccounts;
+
+/**
+ * Throws away the credentials the app holds for a person. Used when an account is disabled
+ * or deleted. `deleted` also forgets which backends know them. Nothing is removed on the backends.
+ */
+export function forgetCredentials(userId: string, deleted = false): void {
+  db.run("DELETE FROM backend_credential WHERE user_id = ?", [userId]);
+  if (deleted) db.run("DELETE FROM backend_account WHERE user_id = ?", [userId]);
+  complete.delete(userId);
+  lastTry.delete(userId);
 }
