@@ -259,7 +259,7 @@ routes.post("/projects", async (c) => {
   const tasks = await tasksFor(c);
   const title = titleFrom((await jsonBody(c)).title, "project");
   const created = await call<VProject>(tasks, "/projects", { method: "PUT", body: { title } });
-  return c.json({ project: shapeProject({ ...created, max_permission: 2 }, tasks.user.handle, 0) }, 201);
+  return c.json({ project: (await loadProject(tasks, created.id)).shaped }, 201);
 });
 
 // Rename, archive or restore. Vikunja replaces the whole project, so start from what it has.
