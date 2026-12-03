@@ -393,7 +393,7 @@ export function EventDialog({
               </Field>
 
               <Field
-                hint={seriesOnly ? "Guests belong to the whole series. Choose all events to change them." : `A handle such as ana, or a full address. People on ${mailDomain} get the event on their calendar.`}
+                hint={seriesOnly ? "Guests belong to the whole series. Choose all events to change them." : `A handle or a full address. People on ${mailDomain} get the event on their calendar.`}
                 htmlFor="ev-guest"
                 label="Guests"
               >
