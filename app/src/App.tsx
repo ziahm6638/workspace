@@ -8,17 +8,23 @@ import {
   MailIcon,
   MessageSquareIcon,
   MoonIcon,
+  PenSquareIcon,
+  PlusIcon,
+  SearchIcon,
   SettingsIcon,
   SunIcon,
+  UserIcon,
   VideoIcon,
 } from "lucide-react";
-import { type ComponentType, type LazyExoticComponent, lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { type ComponentType, type LazyExoticComponent, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PaletteCommand } from "@/components/command-palette";
 import { InsetShell } from "@/components/inset-shell";
-import { SignIn, type SignInMode, type SignInResult } from "@/components/sign-in";
+import { Kbd } from "@/components/ui/kbd";
+import { navigate } from "@/lib/nav";
+import type { SignInMode, SignInResult } from "@/components/sign-in";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { authClient } from "@/lib/auth-client";
-import { ChooseHandle } from "@/pages/choose-handle";
 import type { PageProps } from "@/pages/page";
 
 const PRODUCT = "Workspace";
@@ -61,6 +67,13 @@ function Bare({ children }: { children: ReactNode }) {
   );
 }
 
+// Only someone who is signed out sees the sign-in form, and it brings the animation library with it.
+const SignIn = lazy(() => import("@/components/sign-in").then((m) => ({ default: m.SignIn })));
+const ChooseHandle = lazy(() => import("@/pages/choose-handle").then((m) => ({ default: m.ChooseHandle })));
+
+// The palette is only needed once someone opens it.
+const CommandPalette = lazy(() => import("@/components/command-palette").then((m) => ({ default: m.CommandPalette })));
+
 // A meeting link. It is the one page that also opens for someone who is not signed in.
 const JoinMeeting = lazy(() => import("@/pages/meet/join"));
 
@@ -81,6 +94,45 @@ function useSection() {
     setId(next);
   };
   return [id, go] as const;
+}
+
+/**
+ * The numbers beside Mail and Chat. Asked for when the app opens, when its tab comes back
+ * into view, when the section changes and once a minute, but never more than once in ten
+ * seconds. A page that knows a number sooner says so itself (setBadge in lib/nav.ts).
+ */
+function useBadges(enabled: boolean, section: string) {
+  const [badges, setBadges] = useState<{ mail?: number; chat?: number }>({});
+  const asked = useRef(0);
+  const load = useCallback(async () => {
+    if (document.visibilityState !== "visible" || Date.now() - asked.current < 10_000) return;
+    asked.current = Date.now();
+    try {
+      const res = await fetch("/api/home/badges");
+      if (!res.ok) return;
+      const body = (await res.json()) as { mail: number | null; chat: number | null };
+      setBadges((now) => ({ mail: body.mail ?? now.mail, chat: body.chat ?? now.chat }));
+    } catch {}
+  }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    const told = (event: Event) => setBadges((now) => ({ ...now, ...(event as CustomEvent<{ mail?: number; chat?: number }>).detail }));
+    const timer = setInterval(load, 60_000);
+    addEventListener("focus", load);
+    document.addEventListener("visibilitychange", load);
+    addEventListener("workspace:badge", told);
+    return () => {
+      clearInterval(timer);
+      removeEventListener("focus", load);
+      document.removeEventListener("visibilitychange", load);
+      removeEventListener("workspace:badge", told);
+    };
+  }, [enabled, load]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a change of section is a reason to look again.
+  useEffect(() => {
+    if (enabled) load();
+  }, [enabled, load, section]);
+  return badges;
 }
 
 function ThemeToggle() {
@@ -168,22 +220,23 @@ function SignInPage({ step, setStep }: { step: SignInStep; setStep: (step: SignI
       <div className="absolute top-3 right-3">
         <ThemeToggle />
       </div>
-      <SignIn
-        mailDomain={setup.mailDomain}
-        mode={mode}
-        note={note}
-        onForgot={() => setStep("forgot")}
-        onSubmit={submit}
-        onSwitchMode={setup.signupAllowed ? () => setMode(mode === "sign-in" ? "sign-up" : "sign-in") : undefined}
-        product={PRODUCT}
-      />
+      <Suspense fallback={<div className="h-dvh bg-background" />}>
+        <SignIn
+          mailDomain={setup.mailDomain}
+          mode={mode}
+          note={note}
+          onForgot={() => setStep("forgot")}
+          onSubmit={submit}
+          onSwitchMode={setup.signupAllowed ? () => setMode(mode === "sign-in" ? "sign-up" : "sign-in") : undefined}
+          product={PRODUCT}
+        />
+      </Suspense>
     </div>
   );
 }
 
 export function App() {
   const session = authClient.useSession();
-  const [active, go] = useSection();
   const [signInStep, setSignInStep] = useState<SignInStep>("form");
 
   if (session.isPending) return <div className="h-dvh bg-background" />;
@@ -219,31 +272,131 @@ export function App() {
         <div className="absolute top-3 right-3">
           <ThemeToggle />
         </div>
-        <ChooseHandle onDone={() => session.refetch()} onSignOut={() => authClient.signOut()} product={PRODUCT} />
+        <Suspense fallback={<div className="h-dvh bg-background" />}>
+          <ChooseHandle onDone={() => session.refetch()} onSignOut={() => authClient.signOut()} product={PRODUCT} />
+        </Suspense>
       </div>
     );
   }
-  const initials = name
+  return <Shell user={{ name, email, handle }} />;
+}
+
+function Shell({ user }: { user: PageProps["user"] }) {
+  const [active, go] = useSection();
+  const [palette, setPalette] = useState(false);
+  const [paletteUsed, setPaletteUsed] = useState(false);
+  const badges = useBadges(true, active);
+  const section = sections.find((s) => s.id === active) ?? sections[0]!;
+
+  useEffect(() => {
+    document.title = section.id === "home" ? PRODUCT : `${section.label} · ${PRODUCT}`;
+  }, [section]);
+
+  const openPalette = useCallback(() => {
+    setPaletteUsed(true);
+    setPalette(true);
+  }, []);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteUsed(true);
+        setPalette((open) => !open);
+      }
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, []);
+
+  const commands = useMemo<PaletteCommand[]>(() => {
+    const make = [
+      { id: "compose", label: "Compose mail", icon: <PenSquareIcon />, keywords: ["write", "email", "new message", "send"], run: () => navigate("/mail?compose=1") },
+      { id: "new-event", label: "New event", icon: <PlusIcon />, keywords: ["calendar", "appointment", "schedule"], run: () => navigate("/calendar?new=1") },
+      { id: "new-task", label: "New task", icon: <PlusIcon />, keywords: ["todo", "to-do", "add"], run: () => navigate("/tasks?new=1") },
+      {
+        id: "new-doc",
+        label: "New document",
+        icon: <PlusIcon />,
+        keywords: ["docs", "write", "page", "note"],
+        run: async () => {
+          // Made here so the editor opens straight away. If that fails, the list page says why.
+          try {
+            const res = await fetch("/api/docs", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+            if (!res.ok) throw new Error(String(res.status));
+            navigate(`/docs/${((await res.json()) as { id: string }).id}`);
+          } catch {
+            navigate("/docs");
+          }
+        },
+      },
+      { id: "new-meeting", label: "New meeting", icon: <PlusIcon />, keywords: ["meet", "call", "video", "start"], run: () => navigate("/meet?new=1") },
+      { id: "new-contact", label: "Contacts", icon: <UserIcon />, keywords: ["people", "address book"], run: () => navigate("/calendar?contacts=1") },
+    ];
+    const jump = sections.map((s) => ({
+      id: `go-${s.id}`,
+      label: `Go to ${s.label}`,
+      icon: <s.icon />,
+      keywords: [s.id],
+      run: () => navigate(s.id === "home" ? "/" : `/${s.id}`),
+    }));
+    return [...make, ...jump];
+  }, []);
+
+  const icons = useMemo(
+    () => ({
+      mail: <MailIcon />,
+      calendar: <CalendarIcon />,
+      contacts: <UserIcon />,
+      files: <FolderIcon />,
+      tasks: <CheckSquareIcon />,
+      chat: <MessageSquareIcon />,
+      docs: <FileTextIcon />,
+      meet: <VideoIcon />,
+    }),
+    [],
+  );
+
+  const initials = user.name
     .split(/\s+/)
     .map((part) => part[0])
     .join("")
     .slice(0, 2)
     .toUpperCase();
-  const section = sections.find((s) => s.id === active) ?? sections[0]!;
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  const nav = sections.map((s) => ({ ...s, badge: s.id === "mail" ? badges.mail : s.id === "chat" ? badges.chat : undefined }));
 
   return (
-    <InsetShell
-      actions={<ThemeToggle />}
-      active={active}
-      brand={PRODUCT}
-      nav={sections}
-      onNavigate={go}
-      onSignOut={() => authClient.signOut()}
-      user={{ name, email, initials }}
-    >
-      <Suspense fallback={<Loading />}>
-        <section.page user={{ name, email, handle }} />
-      </Suspense>
-    </InsetShell>
+    <>
+      <InsetShell
+        actions={
+          <>
+            <Button aria-keyshortcuts={mac ? "Meta+K" : "Control+K"} className="text-muted-foreground max-sm:hidden" onClick={openPalette} size="sm" variant="outline">
+              <SearchIcon />
+              Search
+              <Kbd className="ms-1">{mac ? "⌘K" : "Ctrl K"}</Kbd>
+            </Button>
+            <Button aria-label="Search" className="sm:hidden" onClick={openPalette} size="icon-sm" variant="ghost">
+              <SearchIcon />
+            </Button>
+            <ThemeToggle />
+          </>
+        }
+        active={active}
+        brand={PRODUCT}
+        nav={nav}
+        onNavigate={go}
+        onSignOut={() => authClient.signOut()}
+        user={{ name: user.name, email: user.email, initials }}
+      >
+        <Suspense fallback={<Loading />}>
+          <section.page user={user} />
+        </Suspense>
+      </InsetShell>
+      {paletteUsed && (
+        <Suspense fallback={null}>
+          <CommandPalette commands={commands} icons={icons} onClose={() => setPalette(false)} onOpenResult={navigate} open={palette} />
+        </Suspense>
+      )}
+    </>
   );
 }

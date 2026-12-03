@@ -17,7 +17,24 @@ export default defineConfig({
     ],
   },
   optimizeDeps: { exclude: ["loro-crdt"] },
-  build: { outDir: "dist/client" },
+  build: {
+    outDir: "dist/client",
+    // Two files are larger than Vite's usual warning line, and both load only when used:
+    // the meeting room (LiveKit) and the document editor.
+    chunkSizeWarningLimit: 700,
+    rolldownOptions: {
+      output: {
+        // Libraries that several sections share get files of their own. They change far less often
+        // than the app, so a browser keeps them across releases, and no section carries a second copy.
+        codeSplitting: {
+          groups: [
+            { name: "react", test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 30 },
+            { name: "motion", test: /node_modules[\\/](motion|motion-dom|motion-utils|framer-motion)[\\/]/, priority: 20 },
+          ],
+        },
+      },
+    },
+  },
   server: {
     host: ui.hostname,
     port: Number(ui.port) || 5173,
