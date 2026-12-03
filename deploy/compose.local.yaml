@@ -1,0 +1,40 @@
+# Added by ./try-local.sh to run compose.yaml on one machine with plain HTTP and
+# no reverse proxy. Not for real use: nothing here is encrypted.
+#
+# Each service answers at http://<name>.localhost:<port>, the same address from
+# this machine and from the other containers. Browsers and curl resolve
+# *.localhost to this machine; inside the stack these aliases do it.
+services:
+  app:
+    networks:
+      default:
+        aliases: ["${APP_HOST}"]
+  mail:
+    networks:
+      default:
+        aliases: ["${MAIL_HOST}"]
+  files:
+    networks:
+      default:
+        aliases: ["${FILES_HOST}"]
+  chat:
+    networks:
+      default:
+        aliases: ["${CHAT_HOST}"]
+  tasks:
+    networks:
+      default:
+        aliases: ["${TASKS_HOST}"]
+  meet:
+    environment:
+      # Browsers on this machine send sound and video to 127.0.0.1.
+      LIVEKIT_CONFIG: |
+        port: ${MEET_PORT}
+        rtc:
+          tcp_port: ${MEET_RTC_TCP_PORT}
+          udp_port: ${MEET_RTC_UDP_PORT}
+          use_external_ip: false
+          node_ip: 127.0.0.1
+    networks:
+      default:
+        aliases: ["${MEET_HOST}"]
